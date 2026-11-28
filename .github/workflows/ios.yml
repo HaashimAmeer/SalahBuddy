@@ -18,6 +18,9 @@ on:
     paths:
       - "Sources/**"
       - "Tests/**"
+      - "Widget/**"
+      - "NotificationService/**"
+      - "*.entitlements"
       - "project.yml"
       - "Makefile"
       - "ci_scripts/**"
