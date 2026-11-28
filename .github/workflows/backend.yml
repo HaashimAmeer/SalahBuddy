@@ -228,10 +228,11 @@ jobs:
       - name: Apply migrations (db push)
         if: steps.guard.outputs.configured == 'true'
         working-directory: backend
-        # </dev/null makes the "apply these migrations?" prompt take its
-        # non-interactive default instead of hanging if a future CLI version
-        # decides stdin looks like a terminal.
-        run: supabase db push --linked </dev/null
+        # --yes (2026-11-27): CLI v3 stopped taking the non-interactive default
+        # and refuses instead ("Confirmation required … Nothing was changed"),
+        # which failed the deploy after #11. </dev/null stays so a CLI that
+        # thinks stdin is a terminal still can't hang the job.
+        run: supabase db push --linked --yes </dev/null
 
       # --use-api bundles server-side, so no Docker image pull on the runner.
       # No slugs listed: every function under supabase/functions/ ships, with
@@ -240,7 +241,7 @@ jobs:
       - name: Deploy edge functions
         if: steps.guard.outputs.configured == 'true'
         working-directory: backend
-        run: supabase functions deploy --project-ref "$SUPABASE_PROJECT_REF" --use-api
+        run: supabase functions deploy --project-ref "$SUPABASE_PROJECT_REF" --use-api --yes </dev/null
 
       - name: Summarise
         if: steps.guard.outputs.configured == 'true'
