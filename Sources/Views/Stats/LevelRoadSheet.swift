@@ -14,7 +14,8 @@ struct LevelRoadSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        // Pushed onto Journey's stack (2026-11-26): no stack of its own, and
+        // the back button replaces the close button.
             ZStack {
                 Theme.bg.ignoresSafeArea()
                 ScrollViewReader { proxy in
@@ -35,19 +36,7 @@ struct LevelRoadSheet: View {
                     .onAppear { proxy.scrollTo(state.level, anchor: .center) }
                 }
             }
-            .navigationTitle("Level road")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(Theme.inkMuted.opacity(0.5))
-                    }
-                }
-            }
-        }
+            .pushedPage("Level road")
     }
 
     // MARK: Row

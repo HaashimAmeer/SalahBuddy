@@ -5,6 +5,7 @@ import SwiftUI
 /// (current/target), reward XP chip, and a celebratory completed state.
 struct ChallengeCard: View {
     let progress: ChallengeProgress
+    @Environment(\.insideCard) private var insideCard
 
     private var isDone: Bool { progress.completedAt != nil }
 
@@ -19,7 +20,7 @@ struct ChallengeCard: View {
             // Emoji medallion.
             ZStack {
                 Circle()
-                    .fill(isDone ? Theme.green.opacity(0.16) : Theme.greenSoft.opacity(0.6))
+                    .fill(isDone ? Theme.green.opacity(0.16) : (insideCard ? Theme.surface : Theme.greenSoft.opacity(0.6)))
                 Text(progress.emoji)
                     .font(.system(size: 24))
             }
@@ -83,8 +84,8 @@ struct ChallengeCard: View {
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(Theme.surface)
-                .shadow(color: .black.opacity(0.05), radius: 10, x: 0, y: 2)
+                .fill(Theme.cardFill(nested: insideCard))
+                .shadow(color: .black.opacity(insideCard ? 0 : 0.05), radius: 10, x: 0, y: 2)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 22, style: .continuous)

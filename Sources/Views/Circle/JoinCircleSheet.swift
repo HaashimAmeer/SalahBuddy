@@ -11,6 +11,8 @@ import SwiftUI
 struct JoinCircleSheet: View {
     @EnvironmentObject private var circleService: CircleService
     @Environment(\.dismiss) private var dismiss
+    /// A code that arrived in an invite link (2026-11-27), typed in for you.
+    var initialCode: String? = nil
 
     @State private var code: String = ""
     @State private var notice: CircleNotice?
@@ -18,27 +20,25 @@ struct JoinCircleSheet: View {
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            SheetGrabber()
-            ScrollView {
-                VStack(spacing: 18) {
-                    headerBlock
-                    codeField
-                    hint
-                    if let notice {
-                        CircleNoticeCard(notice: notice)
-                    }
-                    joinButton
-                    Spacer(minLength: 4)
+        ScrollView {
+            VStack(spacing: 18) {
+                headerBlock
+                codeField
+                hint
+                if let notice {
+                    CircleNoticeCard(notice: notice)
                 }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 28)
+                joinButton
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .padding(.horizontal, 24)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
         }
-        .frame(maxWidth: .infinity)
-        .background(Theme.bg)
-        .onAppear { fieldFocused = true }
+        .scrollBounceBehavior(.basedOnSize)
+        .onAppear {
+            if let initialCode, code.isEmpty { code = initialCode }
+            fieldFocused = initialCode == nil
+        }
     }
 
     // MARK: - Pieces

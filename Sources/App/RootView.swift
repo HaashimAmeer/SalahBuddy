@@ -15,6 +15,7 @@ struct RootView: View {
     /// v3.7: selection is programmatic so the guided tour can walk the tabs.
     @State private var selectedTab = 0
     @State private var tourFrames: [String: CGRect] = [:]
+    @State private var modalHost = ModalHost()
 
     var body: some View {
         AppClockProvider(onTick: handleTick) {
@@ -27,10 +28,42 @@ struct RootView: View {
 
                 // v3.6: "X just joined!" celebration — shown once, whatever tab
                 // is up, the first time the app opens after someone accepts.
-                if state.settings.hasOnboarded,
-                   let newName = state.profile.pendingNewMemberName {
-                    NewMemberCelebration(name: newName)
-                        .zIndex(20)
+                if state.settings.hasOnboarded {
+                    if let member = state.pendingNewRealMember {
+                        NewMemberCelebration(name: member.name, member: member)
+                            .zIndex(20)
+                    } else if let newName = state.profile.pendingNewMemberName {
+                        NewMemberCelebration(name: newName)
+                            .zIndex(20)
+                    }
+                }
+
+                // The app-wide Undo bar, just above the tab bar. Held back
+                // while a celebration or pop-up covers the screen, so its five
+                // seconds are spent where they can be seen.
+                if state.settings.hasOnboarded, let offer = state.undoOffer,
+                   state.celebration == nil, modalHost.content == nil,
+                   modalHost.fullScreen == nil {
+                    VStack {
+                        Spacer()
+                        UndoToast(offer: offer)
+                            .padding(.bottom, 96)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(22)
+                }
+
+                // The app's one centred pop-up card (see `ModalHost`). Above
+                // the tab bar, below the tour.
+                if let card = modalHost.content {
+                    CenteredModal(onClose: { modalHost.dismiss() }) {
+                        card.environment(\.closeModal, { modalHost.dismiss() })
+                    }
+                    .zIndex(25)
+                }
+
+                if let full = modalHost.fullScreen {
+                    full.zIndex(24)
                 }
 
                 // v3.7: guided first-run tour — spotlights real UI across the
@@ -46,6 +79,7 @@ struct RootView: View {
                 }
             }
             .animation(Theme.spring, value: state.profile.pendingNewMemberName)
+            .animation(Theme.spring, value: state.undoOffer?.id)
             // NOT .animation(_:value: state.tutorialStep). `advanceTour`
             // already wraps the step change in withAnimation(Theme.spring),
             // and `onChange(of:tutorialStep)` fires a THIRD withAnimation for
@@ -69,6 +103,13 @@ struct RootView: View {
                 guard target != nil else { return }
                 withAnimation(Theme.spring) { selectedTab = 0 }
                 state.clearPendingWidgetNudge()
+            }
+            // An invite link (2026-11-27): onboarded people go to the Circle
+            // tab, which opens the join screen with the code filled in. During
+            // onboarding the circle step picks the code up itself.
+            .onChange(of: state.pendingJoinCode) { _, code in
+                guard code != nil, state.settings.hasOnboarded else { return }
+                withAnimation(Theme.spring) { selectedTab = 1 }
             }
             .onAppear { maybeStartTour() }
             .onChange(of: state.settings.hasOnboarded) { _, onboarded in
@@ -209,6 +250,8 @@ struct RootView: View {
                 .tag(4)
         }
         .tint(Theme.green)
+        .environment(modalHost)
+        .environment(\.selectTab, { tab in withAnimation(Theme.spring) { selectedTab = tab } })
         // v3.7: only publish tutorial target frames while the tour runs — see
         // tutorialTarget(_:). Keeps scrolling smooth the rest of the time.
         .environment(\.tutorialActive, state.tutorialStep != nil)
@@ -355,9 +398,9 @@ enum Tour {
                  soloMessage: "All five prayers at a glance. Tap one, or swipe sideways, to see that prayer, or to make up one you missed."),
         TourStep(tab: 1, target: .leaderboard,
                  title: "Your circle 🏆",
-                 message: "Every prayer earns XP — the earlier in its window, the more — and the leaderboard resets every Monday. Your levels, badges and photo memories live over in Journey.",
+                 message: "This week's leaderboard. It resets every Monday. Your levels, badges and photo memories live in Journey.",
                  soloTitle: "Start your circle 🤝",
-                 soloMessage: "Every prayer earns XP — the earlier in its window, the more. Invite a friend and you'll both land on a weekly leaderboard. Your levels, badges and memories live over in Journey."),
+                 soloMessage: "Invite a few friends and keep all five together. You'll share a weekly leaderboard that resets every Monday."),
     ]
 }
 
@@ -446,35 +489,56 @@ struct TutorialOverlay: View {
     /// explained. The two were never visually connected.
     ///
     /// Now the card sits just below the spotlight when there is room, just
-    /// above it when there is not, and centres only when neither side can hold
-    /// it. Every offset is clamped, so an unusual target cannot push the card
-    /// off screen, under the notch or behind the tab bar.
+    /// above it when there is not, and when neither side can hold it, against
+    /// the edge of the roomier side — never centred over the target. Every
+    /// offset is clamped, so an unusual target cannot push the card off
+    /// screen, under the notch or behind the tab bar.
     private func cardColumn(cutout: CGRect?, size: CGSize) -> some View {
         let insets = Self.safeInsets
-        let gap: CGFloat = 16
+        let gap: CGFloat = 14
         let topLimit = insets.top + 10                  // clear the notch
         let bottomLimit = size.height - insets.bottom - 74   // clear the tab bar
 
-        // A deliberate estimate rather than a measured height. Measuring costs
-        // a layout pass to discover the size and a second to act on it, which
-        // reads as the card twitching into place on every step — the exact
-        // choppiness this screen is being fixed for. Both branches below
-        // absorb an underestimate by growing into a flexible Spacer.
-        let estimate: CGFloat = 230
+        // A deliberate estimate rather than a measured height (measuring costs
+        // a second layout pass, which reads as the card twitching into place).
+        // 200 is the real card with a three-line message; it was 230, and that
+        // 30pt of pessimism is what made a tall target "fit nowhere".
+        let estimate: CGFloat = 200
+
+        let roomBelow = cutout.map { bottomLimit - ($0.maxY + gap) } ?? 0
+        let roomAbove = cutout.map { ($0.minY - gap) - topLimit } ?? 0
 
         return VStack(spacing: 0) {
-            if let cutout, cutout.maxY + gap + estimate <= bottomLimit {
-                // Room underneath: pin the card just below the spotlight.
-                Spacer().frame(height: max(topLimit, cutout.maxY + gap))
-                cardBody
-                Spacer(minLength: 0)
-            } else if let cutout, cutout.minY - gap - estimate >= topLimit {
-                // Room above: pin it just above, measured from the bottom.
-                Spacer(minLength: 0)
-                cardBody
-                Spacer().frame(height: max(0, size.height - (cutout.minY - gap)))
+            if let cutout, roomBelow >= estimate || (roomBelow < estimate && roomAbove < estimate
+                                                     && roomBelow >= roomAbove) {
+                // Below the spotlight — or, when neither side truly fits, on
+                // the roomier side, pinned to the tab bar so it overlaps as
+                // little of the target as it can. Never the centre: centring
+                // put it squarely on the target (the Today card's camera
+                // button, on the second step).
+                if roomBelow >= estimate {
+                    Spacer().frame(height: max(topLimit, cutout.maxY + gap))
+                    cardBody
+                    Spacer(minLength: 0)
+                } else {
+                    Spacer(minLength: 0)
+                    cardBody
+                    Spacer().frame(height: size.height - bottomLimit)
+                }
+            } else if let cutout {
+                // Above the spotlight (or pinned under the notch if it only
+                // partly fits).
+                if roomAbove >= estimate {
+                    Spacer(minLength: 0)
+                    cardBody
+                    Spacer().frame(height: max(0, size.height - (cutout.minY - gap)))
+                } else {
+                    Spacer().frame(height: topLimit)
+                    cardBody
+                    Spacer(minLength: 0)
+                }
             } else {
-                // No cutout, or nothing fits beside it — centre.
+                // No spotlight at all — centre.
                 Spacer(minLength: 0)
                 cardBody
                 Spacer(minLength: 0)
@@ -513,7 +577,10 @@ struct TutorialOverlay: View {
 
     private var cutoutAvailable: Bool {
         guard let target = step.target, let frame = frames[target.rawValue] else { return false }
-        return frame.width > 8 && frame.height > 60
+        // 30, not 60: a single button (the solo Circle step's target) is a
+        // perfectly good spotlight, and a stricter floor swapped in the
+        // "nothing to show" copy while the ring was still drawn around it.
+        return frame.width > 8 && frame.height > 30
     }
 
     private var cardBody: some View {
@@ -541,7 +608,7 @@ struct TutorialOverlay: View {
                 Button("Skip tour") { onSkip() }
                     .font(Theme.sans(13, .semibold))
                     .foregroundStyle(Theme.inkMuted)
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 Spacer()
                 Button {
                     onNext()
@@ -553,7 +620,7 @@ struct TutorialOverlay: View {
                         .padding(.vertical, 10)
                         .background(Capsule().fill(Theme.green))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
         }
         .padding(20)

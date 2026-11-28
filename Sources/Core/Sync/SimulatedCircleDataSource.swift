@@ -11,6 +11,9 @@ struct SimulatedCircleDataSource: CircleDataSource {
 
     /// The circle as the user shaped it (see `BuddySimulator.activeBuddies`).
     let buddies: [BuddySimulator.Buddy]
+    /// Where the demo circle "lives" — your own schedule coordinates — so its
+    /// masjid and on-the-go posts land on the map near you.
+    var anchor: (latitude: Double, longitude: Double)? = nil
 
     var members: [CircleMember] {
         buddies.map { BuddySimulator.member(for: $0) }
@@ -33,6 +36,31 @@ struct SimulatedCircleDataSource: CircleDataSource {
         guard let buddy = buddy(forMember: id) else { return nil }
         return BuddySimulator.caption(seed: BuddySimulator.seed(name: buddy.name,
                                                                dayKey: dayKey, prayer: prayer))
+    }
+
+    /// Demo spots: a handful of fixed points within ~4 km of `anchor`, one
+    /// per (buddy, place kind), so the same masjid is the same pin every day.
+    func spot(forMember id: String, prayer: Prayer, dayKey: String,
+              window: PrayerWindow?, asOf now: Date) -> (latitude: Double, longitude: Double)? {
+        guard let anchor, let buddy = buddy(forMember: id) else { return nil }
+        // The SAME seed `entry` tags the post with — the pin must agree with
+        // the label beside it.
+        guard let window,
+              case .inWindow(_, let loggedAt, let seed) =
+                BuddySimulator.outcome(for: buddy, dayKey: dayKey, window: window),
+              now >= loggedAt,
+              let tag = BuddySimulator.placeTag(seed: seed), tag == .masjid || tag == .onTheGo
+        else { return nil }
+        // Pick one of three spots per buddy and kind.
+        let which = Int(seed % 3)
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in "\(buddy.name)|\(tag.rawValue)|\(which)".utf8 {
+            hash = (hash ^ UInt64(byte)) &* 0x100000001b3
+        }
+        let dx = (Double(hash & 0xffff) / Double(0xffff) - 0.5) * 0.07
+        let dy = (Double((hash >> 16) & 0xffff) / Double(0xffff) - 0.5) * 0.05
+        return (((anchor.latitude + dy) * 100).rounded() / 100,
+                ((anchor.longitude + dx) * 100).rounded() / 100)
     }
 
     func entry(forMember id: String, prayer: Prayer, dayKey: String,

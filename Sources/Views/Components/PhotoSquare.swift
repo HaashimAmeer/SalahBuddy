@@ -20,6 +20,10 @@ struct PhotoSquare: View {
     /// its caption larger than the block title — it passes a smaller `typeSize`
     /// to keep the type near grid scale. Defaults to `size` (unchanged).
     var typeSize: CGFloat? = nil
+    /// 2026-11-26: just the picture — no scrim, name, time or tier dot. Your
+    /// own post on Today says those things in the card around it, so drawing
+    /// "You  6:07 PM" across the photo in 50pt type said them twice.
+    var bare: Bool = false
 
     /// v4 §4: the synced mirror, published by `RootView`. A tile needs it to
     /// turn a buddy's post into a Storage path; in demo mode (and in a
@@ -125,6 +129,7 @@ struct PhotoSquare: View {
                 BuddyRemotePhoto(path: remotePhotoPath, seed: seed, pixelSize: size)
             }
 
+            if !bare {
             // Soft scrim so the caption reads on any image.
             LinearGradient(
                 colors: [.clear, .black.opacity(0.45)],
@@ -167,15 +172,18 @@ struct PhotoSquare: View {
             .foregroundStyle(.white)
             .padding(.horizontal, t * 0.07)
             .padding(.bottom, t * 0.055)
+            }
         }
         .overlay(alignment: .topTrailing) {
             // Tier dot — §2 grid color language. v3.9: the ring scales too, so
             // the hero tile keeps a crisp edge instead of a hairline.
+            if !bare {
             Circle()
                 .fill(Theme.color(for: .inWindow(tier)))
                 .frame(width: t * 0.11, height: t * 0.11)
                 .overlay(Circle().stroke(.white, lineWidth: max(1.5, t * 0.009)))
                 .padding(t * 0.06)
+            }
         }
     }
 

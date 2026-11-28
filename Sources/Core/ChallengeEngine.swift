@@ -158,8 +158,12 @@ enum ChallengeEngine {
                 hasInWindowLog(ctx.myLogs, prayer: .fajr, dayKey: key)
             }
         case "week7":
+            // "Forgot to log" claims don't count toward the week (2026-11-26):
+            // they are free to make after the fact and earn nothing, so they
+            // must not be able to unlock a +100 challenge either.
+            let claimed = ctx.myLogs.filter { $0.tier != .forgot }
             return consecutiveRun(dayKeys: ctx.recentDayKeys, todayKey: ctx.todayKey) { key in
-                GameEngine.isDayComplete(logs: ctx.myLogs, dayKey: key)
+                GameEngine.isDayComplete(logs: claimed, dayKey: key)
             }
         case "jamaat3":
             return ctx.myLogs.filter(\.jamaat).count

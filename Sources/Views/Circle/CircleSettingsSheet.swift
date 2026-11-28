@@ -21,7 +21,6 @@ struct CreateCircleSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SheetGrabber()
             ScrollView {
                 VStack(spacing: 18) {
                     headerBlock
@@ -104,7 +103,6 @@ struct CircleSettingsSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SheetGrabber()
             ScrollView {
                 VStack(spacing: 18) {
                     headerBlock
@@ -191,7 +189,7 @@ struct CircleSettingsSheet: View {
                         .foregroundStyle(Theme.amber)
                         .underline()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .disabled(isLeaving || isSaving)
             }
         }
@@ -212,7 +210,7 @@ struct CircleSettingsSheet: View {
                 }
                 .font(Theme.sans(14, .bold))
                 .foregroundStyle(Theme.green)
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
 
                 Button {
                     Task { await leave() }
@@ -224,7 +222,7 @@ struct CircleSettingsSheet: View {
                         .padding(.vertical, 8)
                         .background(Capsule().fill(Theme.amber))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .disabled(isLeaving)
             }
         }
@@ -372,6 +370,6 @@ private struct CircleIdentityEditor: View {
                         .strokeBorder(selected ? Theme.green : Color.clear, lineWidth: 2)
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 }

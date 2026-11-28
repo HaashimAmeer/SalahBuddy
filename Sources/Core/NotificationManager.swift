@@ -255,9 +255,7 @@ final class NotificationManager {
     // MARK: - Helpers
 
     private func activeCoordinates(settings: AppSettings) -> (latitude: Double, longitude: Double) {
-        if settings.useDeviceLocation, let coord = LocationProvider.shared.deviceCoordinate {
-            return (coord.latitude, coord.longitude)
-        }
-        return (settings.fixedLatitude, settings.fixedLongitude)
+        let live = LocationProvider.shared.deviceCoordinate.map { ($0.latitude, $0.longitude) }
+        return settings.scheduleCoordinates(liveFix: live)
     }
 }

@@ -9,9 +9,58 @@ import SwiftUI
 /// you are — and nothing about your prayers leaves this phone until you join
 /// one. Everything else on this screen is that promise, spelled out.
 struct SignInSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                VStack(spacing: 6) {
+                    Text("👋")
+                        .font(.system(size: 34))
+                    Text("One quick sign-in")
+                        .font(Theme.sans(24, .bold))
+                        .foregroundStyle(Theme.inkDeep)
+                    Text("Back up your journey and pray with real friends.")
+                        .font(Theme.sans(16, .medium))
+                        .foregroundStyle(Theme.inkMuted)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                SignInPanel(skipTitle: "Skip for now", onSkip: { dismiss() },
+                            onSignedIn: { _ in dismiss() })
+            }
+            .padding(.horizontal, 24)
+            // Clear the floating tab bar, so "Skip for now" is never under it.
+            .padding(.bottom, 96)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxWidth: .infinity)
+        .background(Theme.bg)
+    }
+}
+
+/// The promises + the two provider buttons + a skip, shared by the sign-in
+/// sheet and onboarding's "Save your progress" step (2026-11-27), so there is
+/// one sign-in everywhere.
+///
+/// `onSignedIn` runs after the session is adopted and the circle looked up,
+/// and is told whether this account already had a circle.
+struct SignInPanel: View {
+    var skipTitle: String
+    /// One line under the skip button saying what skipping costs; nil hides it.
+    var skipNote: String? = "You can sign in any time from Settings."
+    /// Onboarding puts the skip in its own footer, where Continue sits on
+    /// every other step, so it can hide it here.
+    var showsSkip: Bool = true
+    /// Onboarding draws the promises in its content and the buttons in its
+    /// footer, so one panel can show either half.
+    enum Parts { case all, promises, buttons }
+    var parts: Parts = .all
+    var onSkip: () -> Void
+    var onSignedIn: (_ hadCircle: Bool) -> Void
+
     @EnvironmentObject private var auth: AuthService
     @EnvironmentObject private var circleService: CircleService
-    @Environment(\.dismiss) private var dismiss
 
     /// Apple's request is stamped with the HASHED nonce and hands back the RAW
     /// one; it is held here between `onRequest` and `onCompletion` because
@@ -20,45 +69,41 @@ struct SignInSheet: View {
     @State private var notice: CircleNotice?
 
     var body: some View {
-        VStack(spacing: 0) {
-            SheetGrabber()
-            ScrollView {
-                VStack(spacing: 18) {
-                    headerBlock
-                    promises
-                    if let notice {
-                        CircleNoticeCard(notice: notice)
-                    }
-                    buttons
-                    footnote
+        VStack(spacing: 16) {
+            if parts != .buttons { promises }
+            if parts != .promises {
+                if let notice {
+                    CircleNoticeCard(notice: notice)
                 }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 28)
+                VStack(spacing: 12) {
+                    appleButton
+                    googleButton
+                }
             }
-            .scrollBounceBehavior(.basedOnSize)
+            // The way out, said plainly once (2026-11-27): a real button,
+            // and one line on what skipping costs — instead of a grey "Not
+            // now" and a footnote floating under it.
+            if showsSkip { VStack(spacing: 6) {
+                Button(action: onSkip) {
+                    Text(skipTitle)
+                        .font(Theme.sans(16, .bold))
+                        .foregroundStyle(Theme.inkDeep)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.pressable)
+                if let skipNote {
+                    Label(skipNote, systemImage: "lock.fill")
+                        .font(Theme.sans(13, .medium))
+                        .foregroundStyle(Theme.inkMuted)
+                        .labelStyle(.titleAndIcon)
+                }
+            } }
         }
-        .frame(maxWidth: .infinity)
-        .background(Theme.bg)
     }
 
     // MARK: - Copy
-
-    private var headerBlock: some View {
-        VStack(spacing: 8) {
-            Text("👋")
-                .font(.system(size: 40))
-            Text("One quick sign-in")
-                .font(Theme.sans(22, .bold))
-                .foregroundStyle(Theme.inkDeep)
-            Text("Your circle lives on real devices, so we need to know who you are. Nothing about your prayers leaves this phone until you join a circle.")
-                .font(Theme.sans(14, .medium))
-                .foregroundStyle(Theme.inkMuted)
-                .multilineTextAlignment(.center)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.top, 6)
-    }
 
     private struct Promise: Identifiable {
         let icon: String
@@ -67,76 +112,51 @@ struct SignInSheet: View {
         var id: String { title }
     }
 
-    /// Deliberately specific. "We respect your privacy" says nothing; naming
-    /// the exact field that travels (your name) and the exact ones that don't
-    /// (everything you've built) is the only version a person can check.
+    /// Deliberately specific: what travels, where, and how to stop it.
     private static let promiseItems: [Promise] = [
-        Promise(icon: "person.text.rectangle",
-                title: "Your name, and that's it",
-                detail: "It's what your circle sees next to your squares."),
-        Promise(icon: "iphone",
-                title: "Your journey stays here",
-                detail: "XP, streak, badges and every photo you've taken live on this phone."),
-        Promise(icon: "figure.walk.departure",
-                title: "Leave whenever you like",
-                detail: "You're back to solo in a tap, with all of it intact."),
+        Promise(icon: "arrow.triangle.2.circlepath.icloud",
+                title: "Never lose your progress",
+                detail: "Prayers, XP, streak and badges come back on any phone."),
+        Promise(icon: "photo.on.rectangle",
+                title: "Your photos stay yours",
+                detail: "Backed up to your own iCloud, not our servers."),
+        Promise(icon: "person.2",
+                title: "Pray with real friends",
+                detail: "Your circle sees your name and what you post."),
     ]
 
     private var promises: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 16) {
             ForEach(Self.promiseItems) { promise in
-                promiseRow(promise)
+                HStack(alignment: .top, spacing: 14) {
+                    Image(systemName: promise.icon)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Theme.green)
+                        .frame(width: 38, height: 38)
+                        .background(Circle().fill(Theme.greenSoft))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(promise.title)
+                            .font(Theme.sans(17, .bold))
+                            .foregroundStyle(Theme.inkDeep)
+                        Text(promise.detail)
+                            .font(Theme.sans(14.5, .medium))
+                            .foregroundStyle(Theme.inkMuted)
+                            .lineSpacing(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
             }
         }
-        .padding(16)
+        .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardStyle()
     }
 
-    private func promiseRow(_ promise: Promise) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: promise.icon)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Theme.green)
-                .frame(width: 32, height: 32)
-                .background(Circle().fill(Theme.greenSoft))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(promise.title)
-                    .font(Theme.sans(14, .bold))
-                    .foregroundStyle(Theme.inkDeep)
-                Text(promise.detail)
-                    .font(Theme.sans(12, .medium))
-                    .foregroundStyle(Theme.inkMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private var footnote: some View {
-        Text("Signing in doesn't join you to anything — you'll pick a circle next.")
-            .font(Theme.sans(12, .medium))
-            .foregroundStyle(Theme.inkMuted)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
     // MARK: - Buttons
 
-    private var buttons: some View {
-        VStack(spacing: 12) {
-            appleButton
-            googleButton
-            Button("Not now") { dismiss() }
-                .font(Theme.sans(14, .semibold))
-                .foregroundStyle(Theme.inkMuted)
-                .buttonStyle(.plain)
-                .padding(.top, 2)
-        }
-    }
-
     private var appleButton: some View {
-        SignInWithAppleButton(.signIn) { request in
+        SignInWithAppleButton(.continue) { request in
             // Hashed nonce to the provider, raw nonce back to us — stamped
             // together so the two halves cannot be swapped by a call site.
             rawNonce = AuthService.prepareAppleRequest(request)
@@ -144,35 +164,37 @@ struct SignInSheet: View {
             handleApple(result)
         }
         .signInWithAppleButtonStyle(.black)
-        .frame(height: 52)
+        .frame(height: 48)
         .clipShape(Capsule())
         .disabled(auth.isWorking)
         .opacity(auth.isWorking ? 0.55 : 1)
     }
 
+    /// Google's own light button (2026-11-27): white, a #747775 hairline,
+    /// #1F1F1F label and the four-colour "G" — the branding guidelines'
+    /// standard look, in the same pill and size as Apple's (Apple requires
+    /// its button be at least as prominent as any other).
     private var googleButton: some View {
         Button {
             Task { await runGoogleSignIn() }
         } label: {
-            googleLabel
+            HStack(spacing: 10) {
+                Image("GoogleG")
+                    .resizable()
+                    .frame(width: 20, height: 20)
+                Text("Continue with Google")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Color(hex: 0x1F1F1F))
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
+            .background(Capsule().fill(.white))
+            .overlay(Capsule().strokeBorder(Color(hex: 0x747775), lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .disabled(auth.isWorking)
         .opacity(auth.isWorking ? 0.55 : 1)
-    }
-
-    private var googleLabel: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "g.circle.fill")
-                .font(.system(size: 18, weight: .bold))
-            Text("Continue with Google")
-                .font(Theme.sans(16, .bold))
-        }
-        .foregroundStyle(Theme.inkDeep)
-        .frame(maxWidth: .infinity)
-        .frame(height: 52)
-        .background(Capsule().fill(Theme.surface))
-        .overlay(Capsule().strokeBorder(Theme.inkMuted.opacity(0.22), lineWidth: 1))
+        .accessibilityLabel("Continue with Google")
     }
 
     // MARK: - Sign-in
@@ -225,27 +247,15 @@ struct SignInSheet: View {
             await circleService.refresh()
         }
         // v4 Phase C FIX: "drains on successful sign-in" is one of the brief's
-        // four drain triggers and it had no caller. `bootstrap()`'s pull only
-        // kicks the engine when the CIRCLE id changed, so signing back into the
-        // same circle — the common case on a device that already has the
-        // mirror — left anything queued while signed out sitting there.
+        // four drain triggers and it had no caller.
         await circleService.sync?.signedIn()
-        dismiss()
+        onSignedIn(circleService.phase == .inCircle)
     }
 }
 
 // MARK: - Shared sheet furniture
 
 /// The little grey handle every SalahBuddy sheet wears.
-struct SheetGrabber: View {
-    var body: some View {
-        Capsule()
-            .fill(Theme.mist.opacity(0.6))
-            .frame(width: 38, height: 5)
-            .padding(.top, 10)
-            .padding(.bottom, 4)
-    }
-}
 
 /// Something the app needs to say, said gently. Amber, never red — a full
 /// circle or a mistyped code is a fact about the world, not a scolding.

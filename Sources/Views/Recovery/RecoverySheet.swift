@@ -2,30 +2,6 @@ import SwiftUI
 import UIKit
 
 /// The break-card entry point — the Recharge space as a dismissable sheet.
-struct RecoverySheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView(showsIndicators: false) {
-                RechargeBody()
-                    .padding(20)
-            }
-            .background(Theme.bg.ignoresSafeArea())
-            .navigationTitle("Recharge 🌸")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(Theme.inkMuted.opacity(0.5))
-                    }
-                }
-            }
-        }
-    }
-}
-
 // MARK: - Dhikr tab (v3.8 — permanent, for everyone)
 
 /// The dedicated Dhikr tab: the same Recharge space, always available, with a
@@ -71,8 +47,10 @@ struct RechargeBody: View {
     var body: some View {
         VStack(spacing: 20) {
             intro
+            DhikrStatsRow()
             tasbihCard
             xpNote
+            AdhkarCard()
             deedsSection
         }
     }
@@ -93,9 +71,26 @@ struct RechargeBody: View {
         let total = state.dhikrToday
         let p = Recharge.position(forTotal: total)
         return VStack(spacing: 14) {
+            // Named for what it is: the after-prayer tasbih, 33 / 33 / 34,
+            // with the three steps shown so you know where you are.
+            HStack {
+                Text("After-prayer tasbih")
+                    .font(Theme.sans(14, .bold))
+                    .foregroundStyle(Theme.inkDeep)
+                Spacer()
+                HStack(spacing: 5) {
+                    ForEach(Recharge.tasbih.indices, id: \.self) { i in
+                        Capsule()
+                            .fill(i < p.phraseIndex ? Theme.green
+                                  : (i == p.phraseIndex ? Theme.green.opacity(0.5) : Theme.greenSoft))
+                            .frame(width: i == p.phraseIndex ? 18 : 8, height: 6)
+                    }
+                }
+                .animation(Theme.spring, value: p.phraseIndex)
+            }
             VStack(spacing: 4) {
                 Text(p.phrase.arabic)
-                    .font(.system(size: 38, weight: .semibold))
+                    .font(Theme.arabic(36, .semibold))
                     .foregroundStyle(Theme.inkDeep)
                 Text(p.phrase.translit)
                     .font(Theme.sans(18, .bold))
@@ -128,18 +123,12 @@ struct RechargeBody: View {
                 .frame(width: 210, height: 210)
                 .scaleEffect(pulse ? 0.96 : 1)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
 
             Text("Tap to count")
                 .font(Theme.sans(12, .semibold))
                 .foregroundStyle(Theme.inkMuted.opacity(0.8))
 
-            HStack(spacing: 16) {
-                Label("\(total) today", systemImage: "sparkles")
-                Label("\(total / Recharge.roundTotal) rounds", systemImage: "arrow.triangle.2.circlepath")
-            }
-            .font(Theme.sans(12, .bold))
-            .foregroundStyle(Theme.gold)
         }
         .padding(20)
         .frame(maxWidth: .infinity)
@@ -161,7 +150,7 @@ struct RechargeBody: View {
             if state.isRecoveryCapped {
                 Text("You've reached today's max XP 🤍 — keep going, it's all for Allah now")
             } else {
-                Text("+\(state.recoveryXPToday) XP today · up to \(state.recoveryDisplayCeiling), then it's all for Allah")
+                Text("+\(state.recoveryXPToday) XP today. Up to \(state.recoveryDisplayCeiling), then it's all for Allah")
             }
         }
         .font(Theme.sans(12.5, .semibold))
@@ -181,7 +170,8 @@ struct RechargeBody: View {
                 .font(Theme.sans(12, .semibold))
                 .foregroundStyle(Theme.inkMuted)
 
-            ForEach(Recharge.goodDeeds) { deed in
+            // Remote config can replace the list without a build.
+            ForEach(RemoteConfig.shared.goodDeeds()) { deed in
                 deedRow(deed)
             }
         }
@@ -209,7 +199,7 @@ struct RechargeBody: View {
                         .foregroundStyle(Theme.inkDeep)
                     if let arabic = deed.arabic {
                         Text(arabic)
-                            .font(.system(size: 15, weight: .medium))
+                            .font(Theme.arabic(17, .medium))
                             .foregroundStyle(Theme.green)
                     }
                 }
@@ -227,7 +217,7 @@ struct RechargeBody: View {
                     .strokeBorder(done ? Theme.green.opacity(0.4) : Theme.mist.opacity(0.35), lineWidth: 1)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .accessibilityAddTraits(done ? [.isButton, .isSelected] : .isButton)
         .accessibilityHint(done ? "Double tap to undo" : "Double tap to mark done")
     }
@@ -241,16 +231,12 @@ struct RechargeBody: View {
 /// today" un-excuses the whole day (older days can be edited in Journey).
 struct ResumeSheet: View {
     @EnvironmentObject private var state: AppState
-    @Environment(\.dismiss) private var dismiss
+    /// Shown as a centred card (`ModalHost`) since 2026-11-26.
+    @Environment(\.closeModal) private var dismiss
     @Environment(\.appNow) private var now
 
     var body: some View {
         VStack(spacing: 16) {
-            Capsule()
-                .fill(Theme.mist.opacity(0.6))
-                .frame(width: 38, height: 5)
-                .padding(.top, 10)
-
             Text("Welcome back 🌙")
                 .font(Theme.sans(22, .bold))
                 .foregroundStyle(Theme.inkDeep)
@@ -258,37 +244,30 @@ struct ResumeSheet: View {
                 .font(Theme.sans(13, .semibold))
                 .foregroundStyle(Theme.inkMuted)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
                 .fixedSize(horizontal: false, vertical: true)
 
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 8) {
-                    option(title: "Just now", subtitle: currentPrayerSubtitle, emoji: "✨") {
-                        resume(at: state.currentTodayBlock(now: now)?
-                            .isYesterdayIsha == false
-                            ? state.currentTodayBlock(now: now)?.prayer : nil)
-                    }
-                    ForEach(startedPrayers, id: \.self) { prayer in
-                        option(title: "Since \(prayer.displayName)",
-                               subtitle: windowTime(prayer), emoji: prayer.emoji) {
-                            resume(at: prayer)
-                        }
-                    }
-                    option(title: "Before today", subtitle: "The whole day counts", emoji: "📅") {
-                        resume(at: nil)
+            VStack(spacing: 8) {
+                option(title: "Just now", subtitle: currentPrayerSubtitle, emoji: "✨") {
+                    resume(at: state.currentTodayBlock(now: now)?
+                        .isYesterdayIsha == false
+                        ? state.currentTodayBlock(now: now)?.prayer : nil)
+                }
+                ForEach(startedPrayers, id: \.self) { prayer in
+                    option(title: "Since \(prayer.displayName)",
+                           subtitle: windowTime(prayer), emoji: prayer.emoji) {
+                        resume(at: prayer)
                     }
                 }
-                .padding(.horizontal, 20)
+                option(title: "Before today", subtitle: "The whole day counts", emoji: "📅") {
+                    resume(at: nil)
+                }
             }
 
             Button("Not yet — stay on break") { dismiss() }
                 .font(Theme.sans(13, .semibold))
                 .foregroundStyle(Theme.inkMuted)
-                .buttonStyle(.plain)
-                .padding(.bottom, 16)
+                .buttonStyle(.pressable)
         }
-        .frame(maxWidth: .infinity)
-        .background(Theme.bg)
     }
 
     /// Today's prayers whose windows already opened — the plausible answers.
@@ -341,6 +320,287 @@ struct ResumeSheet: View {
             .padding(14)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
+    }
+}
+
+
+/// "When did it start?" — turning a break on (2026-11-26). Today from now
+/// is the default; you can pick an earlier prayer today, or a day up to
+/// `GameEngine.breakBackdateDays` back for when you open the app late.
+/// Prayers from then on are excused, and anything those days did to your
+/// streak is given back.
+struct BreakStartSheet: View {
+    @EnvironmentObject private var state: AppState
+    @Environment(\.closeModal) private var dismiss
+    @Environment(\.appNow) private var now
+
+    @State private var dayKey: String?
+    @State private var prayer: Prayer?
+
+    var body: some View {
+        let days = state.breakStartDays
+        let day = dayKey ?? days.first ?? state.todayKey
+        let prayers = prayers(on: day)
+        let chosen = prayer.flatMap { prayers.contains($0) ? $0 : nil } ?? defaultPrayer(on: day, among: prayers)
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Start a break 🌙")
+                    .font(Theme.sans(22, .bold))
+                    .foregroundStyle(Theme.inkDeep)
+                Text("When did it start? Prayers from then on are excused, and your streak is kept.")
+                    .font(Theme.sans(13, .semibold))
+                    .foregroundStyle(Theme.inkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            label("Day")
+            HStack(spacing: 6) {
+                // Sized to their labels with even padding (2026-11-26) —
+                // four equal widths squeezed "Yesterday" edge to edge.
+                ForEach(days, id: \.self) { key in
+                    chip(dayLabel(key), on: key == day, fill: false) {
+                        withAnimation(Theme.spring) { dayKey = key; prayer = nil }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            label("Starting from")
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 6)], spacing: 6) {
+                ForEach(prayers, id: \.self) { p in
+                    chip("\(p.emoji) \(p.displayName)", on: p == chosen) {
+                        withAnimation(Theme.spring) { prayer = p }
+                    }
+                }
+            }
+
+            ChunkyButton(title: "Start break", color: Theme.lilac, isEnabled: chosen != nil) {
+                guard let chosen else { return }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                withAnimation(Theme.spring) {
+                    state.startBreak(from: AppState.BreakStart(dayKey: day, prayer: chosen))
+                }
+                dismiss()
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    /// Past days offer all five; today offers the prayers whose windows have
+    /// opened (a break cannot start at a prayer that hasn't come yet — that
+    /// is just "now").
+    private func prayers(on day: String) -> [Prayer] {
+        guard day == state.todayKey else { return Prayer.allCases }
+        guard let schedule = state.todaySchedule else { return Prayer.allCases }
+        let open = schedule.windows.filter { $0.start <= now }.sorted { $0.start < $1.start }.map(\.prayer)
+        return open.isEmpty ? [Prayer.allCases.first!] : open
+    }
+
+    /// Today: the prayer you're in. An earlier day: its first prayer.
+    private func defaultPrayer(on day: String, among prayers: [Prayer]) -> Prayer? {
+        day == state.todayKey ? prayers.last : prayers.first
+    }
+
+    private func dayLabel(_ key: String) -> String {
+        if key == state.todayKey { return "Today" }
+        guard let date = AppClock.date(fromDayKey: key) else { return key }
+        if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
+        return date.formatted(.dateTime.weekday(.abbreviated))
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.sans(12.5, .bold))
+            .foregroundStyle(Theme.inkMuted)
+            .padding(.bottom, -8)
+    }
+
+    private func chip(_ text: String, on: Bool, fill: Bool = true,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text)
+                .font(Theme.sans(13.5, on ? .bold : .semibold))
+                .foregroundStyle(on ? Color(hex: 0x4B3470) : Theme.inkMuted)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(maxWidth: fill ? .infinity : nil)
+                .padding(.horizontal, fill ? 8 : 14)
+                .padding(.vertical, 10)
+                .background(on ? Theme.lilac.opacity(0.18) : Theme.bg,
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(on ? Theme.lilac : .clear, lineWidth: 1.5))
+        }
+        .buttonStyle(.pressable)
+    }
+}
+
+
+// MARK: - Stats (2026-11-26)
+
+/// Today, this week, and a streak of days with any dhikr.
+struct DhikrStatsRow: View {
+    @EnvironmentObject private var state: AppState
+
+    var body: some View {
+        HStack(spacing: 10) {
+            tile("\(state.dhikrToday)", "today")
+            tile("\(state.dhikrThisWeek)", "this week")
+            tile(state.dhikrStreak > 0 ? "\(state.dhikrStreak) 🔥" : "0", "day streak")
+        }
+    }
+
+    private func tile(_ value: String, _ label: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(Theme.sans(20, .heavy))
+                .foregroundStyle(Theme.inkDeep)
+                .monospacedDigit()
+                .contentTransition(.numericText())
+            Text(label)
+                .font(Theme.sans(11.5, .semibold))
+                .foregroundStyle(Theme.inkMuted)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .cardStyle()
+    }
+}
+
+// MARK: - Morning & evening adhkar (2026-11-26)
+
+/// The set for the time of day, each remembrance tapped up to its count.
+/// The other set is one tap away.
+struct AdhkarCard: View {
+    @EnvironmentObject private var state: AppState
+    @ObservedObject private var config = RemoteConfig.shared
+    /// Which sets are open. nil until first shown: then the set for the
+    /// time of day starts open and the other folded under its header.
+    @State private var open: Set<AdhkarSet>?
+
+    /// The time of day's set first, the other after it.
+    private var order: [AdhkarSet] {
+        let now = state.currentAdhkarSet
+        return [now, now == .morning ? .evening : .morning]
+    }
+
+    // Both sets as sections with a caret header (2026-11-26), not one set
+    // with a "Show morning adhkar" link swapping it for the other.
+    var body: some View {
+        VStack(spacing: 12) {
+            ForEach(order) { set in section(set) }
+        }
+        .onAppear { if open == nil { open = [state.currentAdhkarSet] } }
+    }
+
+    private func section(_ set: AdhkarSet) -> some View {
+        let items = config.adhkar(set)   // remote config, else built in
+        let done = items.filter { state.adhkarCount($0.id) >= $0.count }.count
+        let isOpen = open?.contains(set) ?? (set == state.currentAdhkarSet)
+        return VStack(alignment: .leading, spacing: 12) {
+            Button {
+                withAnimation(Theme.spring) {
+                    var o = open ?? [state.currentAdhkarSet]
+                    if isOpen { o.remove(set) } else { o.insert(set) }
+                    open = o
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("\(set.emoji) \(set.title)")
+                        .font(Theme.sans(16, .bold))
+                        .foregroundStyle(Theme.inkDeep)
+                    Spacer()
+                    Text("\(done) of \(items.count)")
+                        .font(Theme.sans(12.5, .bold))
+                        .foregroundStyle(done == items.count ? Theme.green : Theme.inkMuted)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Theme.inkMuted)
+                        .rotationEffect(.degrees(isOpen ? 0 : -90))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.pressable)
+            .accessibilityHint(isOpen ? "Collapse" : "Expand")
+
+            if isOpen {
+                ForEach(items) { item in row(item) }
+                    .transition(.opacity)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardStyle()
+    }
+
+    private func row(_ item: Dhikr) -> some View {
+        let n = state.adhkarCount(item.id)
+        let finished = n >= item.count
+        // Always open (2026-11-26): the whole text, its transliteration and
+        // meaning, with nothing to tap into. These are read, not skimmed.
+        // Three layers, kept apart so they don't run together: the Arabic
+        // across the full width, then how to say it (green, italic), then —
+        // past a hairline — what it means. The counter sits in a footer
+        // rather than squeezing the Arabic into two-thirds of the card.
+        return VStack(alignment: .leading, spacing: 10) {
+            if let arabic = item.arabic {
+                Text(arabic)
+                    .font(Theme.arabic(21, .medium))
+                    .lineSpacing(6)
+                    .foregroundStyle(Theme.inkDeep)
+                    .multilineTextAlignment(.trailing)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(item.translit)
+                .font(Theme.sans(14, .semibold).italic())
+                .foregroundStyle(Theme.green)
+                .fixedSize(horizontal: false, vertical: true)
+            Rectangle()
+                .fill(Theme.inkMuted.opacity(0.15))
+                .frame(height: 1)
+            Text(item.meaning)
+                .font(Theme.sans(13.5, .medium))
+                .foregroundStyle(Theme.inkMuted)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                // No "Recite 3 times" label: the counter already says "0 / 3".
+                Spacer()
+                Button {
+                    UIImpactFeedbackGenerator(style: n + 1 == item.count ? .medium : .light).impactOccurred()
+                    withAnimation(Theme.spring) { state.tapAdhkar(item) }
+                } label: {
+                    HStack(spacing: 6) {
+                        if finished {
+                            // Done, but still counting if you carry on.
+                            Image(systemName: "checkmark")
+                            Text(n > item.count ? "\(n) times" : "Done")
+                                .monospacedDigit()
+                                .contentTransition(.numericText())
+                        } else {
+                            Image(systemName: "hand.tap.fill")
+                            Text(item.count == 1 ? "Tap when said" : "\(n) / \(item.count)")
+                                .monospacedDigit()
+                                .contentTransition(.numericText())
+                        }
+                    }
+                    .font(Theme.sans(13.5, .heavy))
+                    .foregroundStyle(finished ? .white : Theme.inkDeep)
+                    .padding(.horizontal, 16)
+                    .frame(height: 40)
+                    .background(Capsule().fill(finished ? Theme.green : Theme.greenSoft))
+                }
+                .buttonStyle(.pressable)
+                .contextMenu {
+                    Button("Reset count", role: .destructive) { state.resetAdhkar(item) }
+                }
+            }
+            .padding(.top, 2)
+        }
+        .padding(14)
+        .background(Theme.bg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .opacity(finished ? 0.65 : 1)
     }
 }

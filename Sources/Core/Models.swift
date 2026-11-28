@@ -123,6 +123,11 @@ enum PlaceTag: String, Codable, CaseIterable, Identifiable {
         case .onTheGo: return "📍"
         }
     }
+    /// A SAVED "other" spot is a pin you put down (📌); the plain On the go
+    /// tag is wherever you happen to be (📍). Same tag on the wire — this is
+    /// only how the chips tell the two apart (2026-11-27).
+    static let savedSpotEmoji = "📌"
+
     var displayName: String {
         switch self {
         case .home: return "Home"
@@ -162,11 +167,19 @@ struct PrayerLog: Codable, Identifiable, Equatable {
     /// reads nil as "matches anything" and old data can never gain a
     /// duplicate.
     var utcOffset: Int?
+    /// 2026-11-27: where it was prayed — the tagged saved place's coordinates,
+    /// else the device's at post time. EXACT, and on this device only: the
+    /// wire gets a copy rounded to ~1 km, and only for a masjid or an on-the-go
+    /// spot (`RemotePost.from(log:)`, enforced again by the posts table). A
+    /// friend's post decoded from the wire carries that rounded copy.
+    var latitude: Double?
+    var longitude: Double?
 
     init(id: UUID, prayer: Prayer, dayKey: String, loggedAt: Date, tier: LogTier, xp: Int,
          photoFilename: String? = nil, jamaat: Bool = false,
          placeTag: PlaceTag? = nil, placeName: String? = nil,
-         utcOffset: Int? = nil, caption: String? = nil) {
+         utcOffset: Int? = nil, caption: String? = nil,
+         latitude: Double? = nil, longitude: Double? = nil) {
         self.id = id
         self.prayer = prayer
         self.dayKey = dayKey
@@ -179,6 +192,8 @@ struct PrayerLog: Codable, Identifiable, Equatable {
         self.placeName = placeName
         self.utcOffset = utcOffset
         self.caption = caption
+        self.latitude = latitude
+        self.longitude = longitude
     }
 
     /// The server's caption limit, in Unicode SCALARS — Postgres' `char_length`
@@ -208,6 +223,7 @@ struct PrayerLog: Codable, Identifiable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case id, prayer, dayKey, loggedAt, tier, xp, photoFilename, jamaat, placeTag, placeName
         case utcOffset, caption
+        case latitude, longitude
     }
 
     init(from decoder: Decoder) throws {
@@ -224,6 +240,8 @@ struct PrayerLog: Codable, Identifiable, Equatable {
         placeName = try c.decodeIfPresent(String.self, forKey: .placeName)
         utcOffset = try c.decodeIfPresent(Int.self, forKey: .utcOffset)
         caption = (try? c.decodeIfPresent(String.self, forKey: .caption)) ?? nil
+        latitude = (try? c.decodeIfPresent(Double.self, forKey: .latitude)) ?? nil
+        longitude = (try? c.decodeIfPresent(Double.self, forKey: .longitude)) ?? nil
     }
 }
 
@@ -299,6 +317,24 @@ struct UserProfile: Codable {
     /// v5 (mockup): your own photos starred in Memories, by `PhotoStore`
     /// filename, newest star first. Device-only — it never syncs.
     var starredPhotos: [String]
+    /// 2026-11-26: why a prayer was made up, keyed by the log's id. PRIVATE —
+    /// like `breakReason` it never leaves the device: `RemotePost.from(log:)`
+    /// builds the wire row from named fields only, and this lives on the
+    /// profile, not the log, so there is no path for it to travel.
+    var missReasons: [String: MissReason] = [:]
+    /// The person's own words when they picked "Something else". Same rules:
+    /// on this device only, keyed by log id.
+    var missNotes: [String: String] = [:]
+    /// 2026-11-26: morning/evening adhkar progress — dayKey → item id → count.
+    var adhkarByDay: [String: [String: Int]] = [:]
+    /// 2026-11-26: what each recently reconciled MISSED day did to the streak
+    /// (spent a freeze, or reset it from N). Kept for the last couple of
+    /// weeks so a break started retroactively can give back exactly that —
+    /// see `GameEngine.undoStreakBreaks`.
+    var streakBreaks: [String: StreakBreak] = [:]
+    /// 2026-11-27: the emoji your circle sees beside your name (synced to
+    /// `profiles.avatar_emoji`). Nil = the default 😄.
+    var avatarEmoji: String? = nil
 
     init(name: String, totalXP: Int, streak: Int, longestStreak: Int, streakFreezes: Int,
          lastStreakDayKey: String?, lastReconciledDayKey: String?, earnedBadges: [String: Date],
@@ -358,6 +394,9 @@ struct UserProfile: Codable {
         case lastSeenUTCOffset, travelDayKeys
         case lastStreakFreezeDayKey
         case starredPhotos
+        case missReasons, missNotes, adhkarByDay
+        case streakBreaks
+        case avatarEmoji
     }
 
     init(from decoder: Decoder) throws {
@@ -398,6 +437,12 @@ struct UserProfile: Codable {
         lastStreakFreezeDayKey = (try? c.decodeIfPresent(String.self, forKey: .lastStreakFreezeDayKey)) ?? nil
         // v5: absent → nothing starred.
         starredPhotos = (try? c.decodeIfPresent([String].self, forKey: .starredPhotos)) ?? []
+        // Absent → none recorded.
+        missReasons = (try? c.decodeIfPresent([String: MissReason].self, forKey: .missReasons)) ?? [:]
+        missNotes = (try? c.decodeIfPresent([String: String].self, forKey: .missNotes)) ?? [:]
+        adhkarByDay = (try? c.decodeIfPresent([String: [String: Int]].self, forKey: .adhkarByDay)) ?? [:]
+        streakBreaks = (try? c.decodeIfPresent([String: StreakBreak].self, forKey: .streakBreaks)) ?? [:]
+        avatarEmoji = (try? c.decodeIfPresent(String.self, forKey: .avatarEmoji)) ?? nil
     }
 
     /// A brand-new account. v3.9: everyone starts solo — onboarding also sets
@@ -574,6 +619,31 @@ struct SavedPlace: Codable, Equatable, Identifiable {
     static func all(_ tag: PlaceTag, in places: [SavedPlace]) -> [SavedPlace] {
         places.filter { $0.tag == tag }
     }
+
+    /// 2026-11-27: a place is identified by its kind and NAME — that pair is
+    /// all a post records, so two saved places sharing it were two chips
+    /// that lit up together and could never be told apart. Same kind, same
+    /// name (ignoring case and spaces) is the same place.
+    func isSamePlace(tag other: PlaceTag, name otherName: String?) -> Bool {
+        tag == other && Self.key(name) == Self.key(otherName)
+    }
+
+    private static func key(_ name: String?) -> String {
+        (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Collapse duplicates, keeping the most recently saved of each — run on
+    /// load, so lists saved before the rule above heal themselves. Named
+    /// places only: the unnamed per-tag anchors are matched by distance and
+    /// several of them is intended (two masjids).
+    static func deduplicated(_ places: [SavedPlace]) -> [SavedPlace] {
+        var seen = Set<String>()
+        let keepIDs = Set(places.sorted { ($0.savedAt ?? .distantPast) > ($1.savedAt ?? .distantPast) }.compactMap { p -> UUID? in
+            guard !key(p.name).isEmpty else { return p.id }
+            return seen.insert("\(p.tag.rawValue)|\(key(p.name))").inserted ? p.id : nil
+        })
+        return places.filter { keepIDs.contains($0.id) }
+    }
 }
 
 struct AppSettings: Codable {
@@ -613,8 +683,40 @@ struct AppSettings: Codable {
     /// install picks up pictures on update without being asked, and the row in
     /// Settings is how somebody says otherwise.
     var widgetPhotoStyle: WidgetPhotoStyle = .photos
+    /// The last place the DEVICE put us, kept across launches.
+    ///
+    /// `LocationProvider.deviceCoordinate` lives in memory only, so before this
+    /// every cold launch computed the day — and scheduled notifications, and
+    /// wrote the widget — from `fixedLatitude`, which for most people is the
+    /// untouched Seattle default, until a fresh fix arrived. A fix that never
+    /// arrived (indoors, a failed one-shot request) meant Seattle all day.
+    var lastFixLatitude: Double? = nil
+    var lastFixLongitude: Double? = nil
+    var lastFixName: String? = nil
+    /// 2026-11-27: back up the journey (logs, progress, settings) to the
+    /// account, and your own photos to your iCloud. On by default once signed
+    /// in; does nothing for a solo user with no account.
+    var journeyBackup: Bool = true
 
     init() {}
+
+    /// The coordinates the schedule is computed from: a live fix, else the
+    /// last fix this install recorded, else the fixed location. The ONE rule —
+    /// `AppState` and `NotificationManager` both call it, so the Today screen
+    /// and the reminders cannot be computed for two different cities.
+    func scheduleCoordinates(liveFix: (latitude: Double, longitude: Double)?)
+        -> (latitude: Double, longitude: Double) {
+        if useDeviceLocation {
+            if let liveFix { return liveFix }
+            if let lat = lastFixLatitude, let lon = lastFixLongitude { return (lat, lon) }
+        }
+        return (fixedLatitude, fixedLongitude)
+    }
+
+    /// True when the schedule follows the device (live or remembered fix).
+    func followsDevice(hasLiveFix: Bool) -> Bool {
+        useDeviceLocation && (hasLiveFix || (lastFixLatitude != nil && lastFixLongitude != nil))
+    }
 
     /// Does moving from `previous` to self change what the prayer SCHEDULE is?
     ///
@@ -634,6 +736,8 @@ struct AppSettings: Codable {
             || useDeviceLocation != previous.useDeviceLocation
             || fixedLatitude != previous.fixedLatitude
             || fixedLongitude != previous.fixedLongitude
+            || lastFixLatitude != previous.lastFixLatitude
+            || lastFixLongitude != previous.lastFixLongitude
             || isTraveling != previous.isTraveling
             || circleMode != previous.circleMode
             || hasOnboarded != previous.hasOnboarded
@@ -672,6 +776,7 @@ struct AppSettings: Codable {
         } else {
             savedPlaces = []
         }
+        savedPlaces = SavedPlace.deduplicated(savedPlaces)
         memberKind = (try? c.decodeIfPresent(String.self, forKey: .memberKind)) ?? nil
         isTraveling = (try? c.decode(Bool.self, forKey: .isTraveling)) ?? false
         notifyPrayerStart = (try? c.decode(Bool.self, forKey: .notifyPrayerStart)) ?? true
@@ -689,6 +794,10 @@ struct AppSettings: Codable {
         // whose owner had asked for them, on a downgrade nobody announced.
         widgetPhotoStyle =
             (try? c.decode(WidgetPhotoStyle.self, forKey: .widgetPhotoStyle)) ?? .photos
+        lastFixLatitude = (try? c.decodeIfPresent(Double.self, forKey: .lastFixLatitude)) ?? nil
+        lastFixLongitude = (try? c.decodeIfPresent(Double.self, forKey: .lastFixLongitude)) ?? nil
+        lastFixName = (try? c.decodeIfPresent(String.self, forKey: .lastFixName)) ?? nil
+        journeyBackup = (try? c.decode(Bool.self, forKey: .journeyBackup)) ?? true
     }
 }
 
@@ -855,6 +964,9 @@ struct GridEntry: Identifiable {
     var placeLabel: String? = nil
     /// v5: the poster's caption, for posted squares only.
     var caption: String? = nil
+    /// 2026-11-27: roughly where (~1 km) — masjid and on-the-go posts only.
+    var latitude: Double? = nil
+    var longitude: Double? = nil
 }
 
 enum GridCellState: Equatable {
@@ -935,5 +1047,117 @@ struct WeeklyRecap: Equatable {
     struct BestDay: Equatable {
         let dayKey: String
         let xp: Int
+    }
+}
+
+
+/// What got in the way of praying on time — an optional, private note made
+/// when a prayer is made up. Unknown values (a future build's reason, read by
+/// this one) decode as `.other` rather than failing the profile.
+enum MissReason: String, Codable, CaseIterable, Identifiable {
+    case overslept, workOrSchool, forgot, travelling, other
+
+    var id: String { rawValue }
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = MissReason(rawValue: raw) ?? .other
+    }
+
+    var emoji: String {
+        switch self {
+        case .overslept: return "😴"
+        case .workOrSchool: return "💼"
+        case .forgot: return "🤔"
+        case .travelling: return "🧳"
+        case .other: return "💭"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .overslept: return "Overslept"
+        case .workOrSchool: return "Work or school"
+        case .forgot: return "Forgot"
+        case .travelling: return "Travelling"
+        case .other: return "Something else"
+        }
+    }
+
+    /// A gentle next step, never a scolding. nil when there is nothing useful
+    /// to suggest.
+    var tip: String? {
+        switch self {
+        case .overslept: return "An earlier reminder for this prayer might help. You can set reminders in Settings."
+        case .workOrSchool: return "Praying early in the window, before the day fills up, tends to stick."
+        case .forgot: return "Prayer reminders catch the moment a window opens. Turn them on in Settings."
+        case .travelling: return "Travel mode combines Dhuhr with Asr and Maghrib with Isha, so there are fewer windows to catch."
+        case .other: return nil
+        }
+    }
+}
+
+
+// MARK: - Morning & evening adhkar (2026-11-26)
+
+/// One remembrance in a morning or evening set. `surahs` items name a recitation
+/// rather than carrying its full text.
+struct Dhikr: Identifiable, Equatable {
+    let id: String
+    let arabic: String?
+    let translit: String
+    let meaning: String
+    let count: Int
+}
+
+/// What one missed day did to the streak when it was reconciled.
+struct StreakBreak: Codable, Equatable {
+    /// A freeze absorbed the miss.
+    var usedFreeze: Bool
+    /// The streak just before a reset (0 when a freeze was used instead).
+    var previousStreak: Int
+}
+
+enum AdhkarSet: String, CaseIterable, Identifiable {
+    case morning, evening
+    var id: String { rawValue }
+    var title: String { self == .morning ? "Morning adhkar" : "Evening adhkar" }
+    var emoji: String { self == .morning ? "🌅" : "🌙" }
+
+    var items: [Dhikr] {
+        let opening = self == .morning
+            ? Dhikr(id: "m-asbahna", arabic: "أَصْبَحْنَا وَأَصْبَحَ الْمُلْكُ لِلَّهِ، وَالْحَمْدُ لِلَّهِ",
+                    translit: "Asbahna wa asbahal-mulku lillah, walhamdu lillah",
+                    meaning: "We have entered the morning, and all dominion belongs to Allah. Praise be to Allah.", count: 1)
+            : Dhikr(id: "e-amsayna", arabic: "أَمْسَيْنَا وَأَمْسَى الْمُلْكُ لِلَّهِ، وَالْحَمْدُ لِلَّهِ",
+                    translit: "Amsayna wa amsal-mulku lillah, walhamdu lillah",
+                    meaning: "We have entered the evening, and all dominion belongs to Allah. Praise be to Allah.", count: 1)
+        let p = self == .morning ? "m" : "e"
+        var list: [Dhikr] = [
+            opening,
+            Dhikr(id: "\(p)-quls", arabic: nil,
+                  translit: "Surah Al-Ikhlas, Al-Falaq and An-Nas",
+                  meaning: "Recite the three, three times each.", count: 3),
+            Dhikr(id: "\(p)-bismillah",
+                  arabic: "بِسْمِ اللَّهِ الَّذِي لَا يَضُرُّ مَعَ اسْمِهِ شَيْءٌ فِي الْأَرْضِ وَلَا فِي السَّمَاءِ وَهُوَ السَّمِيعُ الْعَلِيمُ",
+                  translit: "Bismillahil-ladhi la yadurru ma'asmihi shay'un fil-ardi wa la fis-sama'i wa huwas-sami'ul-'alim",
+                  meaning: "In the name of Allah, with whose name nothing on earth or in the heavens can cause harm. He is the All-Hearing, the All-Knowing.", count: 3),
+            Dhikr(id: "\(p)-raditu",
+                  arabic: "رَضِيتُ بِاللَّهِ رَبًّا، وَبِالْإِسْلَامِ دِينًا، وَبِمُحَمَّدٍ ﷺ نَبِيًّا",
+                  translit: "Raditu billahi rabba, wa bil-islami dina, wa bi-Muhammadin nabiyya",
+                  meaning: "I am pleased with Allah as my Lord, Islam as my religion, and Muhammad ﷺ as my Prophet.", count: 3),
+            Dhikr(id: "\(p)-subhan",
+                  arabic: "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ",
+                  translit: "SubhanAllahi wa bihamdihi",
+                  meaning: "Glory be to Allah, and praise be to Him.", count: 100),
+        ]
+        if self == .evening {
+            list.insert(Dhikr(id: "e-audhu",
+                              arabic: "أَعُوذُ بِكَلِمَاتِ اللَّهِ التَّامَّاتِ مِنْ شَرِّ مَا خَلَقَ",
+                              translit: "A'udhu bi-kalimatillahit-tammati min sharri ma khalaq",
+                              meaning: "I seek refuge in the perfect words of Allah from the evil of what He has created.", count: 3),
+                        at: 4)
+        }
+        return list
     }
 }

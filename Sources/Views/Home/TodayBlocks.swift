@@ -16,23 +16,74 @@ struct EnlargedPost: Identifiable, Equatable {
 struct PrayerPhotoDetailContent: View {
     let entry: GridEntry
     let prayer: Prayer
+    /// When set, a close button sits on the photo's corner — attached to the
+    /// thing it closes, not floating in the screen's (2026-11-26).
+    var onClose: (() -> Void)? = nil
     @State private var image: UIImage?
 
+    /// The photo, then who / when / where under it, laid out to sit on the
+    /// dark backdrop of `PhotoViewer` (2026-11-26: the white pop-up with a
+    /// "You" title and two chips read as bland).
     var body: some View {
-        VStack(spacing: 14) {
-            Text("\(prayer.emoji) \(entry.member.isYou ? "You" : entry.member.name)")
-                .font(Theme.sans(20, .bold))
-                .foregroundStyle(Theme.inkDeep)
+        VStack(alignment: .leading, spacing: 16) {
             photo
-            if let caption = entry.caption {
-                Text(caption)
-                    .font(Theme.sans(15, .semibold))
-                    .foregroundStyle(Theme.inkDeep)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity)
+                .overlay(alignment: .topTrailing) {
+                    if let onClose {
+                        Button(action: onClose) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(Circle().fill(.black.opacity(0.45)))
+                        }
+                        .buttonStyle(.pressable)
+                        .padding(12)
+                        .accessibilityLabel("Close")
+                    }
+                }
+                .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+
+            HStack(spacing: 12) {
+                Text(entry.member.emoji)
+                    .font(.system(size: 22))
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(.white.opacity(0.14)))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.member.isYou ? "You" : entry.member.name)
+                        .font(Theme.sans(19, .heavy))
+                        .foregroundStyle(.white)
+                    if case .posted(_, _, let at) = entry.state {
+                        Text("\(prayer.emoji) \(prayer.displayName) at \(at.formatted(date: .omitted, time: .shortened))")
+                            .font(Theme.sans(13.5, .semibold))
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                }
+                Spacer(minLength: 0)
+                if let place = entry.placeLabel {
+                    Text(place)
+                        .font(Theme.sans(13, .bold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(1)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(.white.opacity(0.14)))
+                }
+                if entry.member.isYou, case .posted(_, let tier, _) = entry.state {
+                    Text(tier.label)
+                        .font(Theme.sans(12.5, .heavy))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Theme.color(for: .inWindow(tier))))
+                }
             }
-            detailRow
+
+            if let caption = entry.caption, !caption.isEmpty {
+                Text("“\(caption)”")
+                    .font(Theme.sans(16, .semibold))
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -62,7 +113,7 @@ struct PrayerPhotoDetailContent: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .frame(maxWidth: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     private var detailRow: some View {
@@ -157,7 +208,7 @@ struct MakeUpSection: View {
                     .fill(Theme.qadaBlue.opacity(0.08))
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 }
 
@@ -178,24 +229,33 @@ struct NudgeChip: View {
             guard !sent else { return }
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             withAnimation(Theme.spring) {
-                state.sendNudge(to: member, prayer: prayer, dayKey: dayKey)
+                state.queueNudge(to: member, prayer: prayer, dayKey: dayKey)
             }
         } label: {
-            HStack(spacing: 5) {
-                Text(member.emoji).font(.system(size: 13))
-                Text(member.name)
-                    .font(Theme.sans(12, .semibold))
-                    .foregroundStyle(Theme.inkDeep)
-                Text(sent ? "✓" : "👋")
-                    .font(.system(size: 12))
+            // Says what it DOES (2026-11-26): it was the friend's name and a
+            // 👋, which read as a name tag, not a button.
+            Group {
+                if sent {
+                    // Once sent it stops being a button: a quiet line, not a
+                    // ticked pill.
+                    Label("Reminder sent", systemImage: "paperplane.fill")
+                        .font(Theme.sans(13, .semibold))
+                        .foregroundStyle(Theme.inkMuted)
+                        .padding(.vertical, 9)
+                } else {
+                    HStack(spacing: 6) {
+                        Text("👋").font(.system(size: 14))
+                        Text("Nudge \(member.name)")
+                            .font(Theme.sans(14, .bold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(Capsule().fill(Theme.green))
+                }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(sent ? Theme.greenSoft.opacity(0.6) : Theme.bg))
-            .overlay(Capsule().strokeBorder(
-                sent ? Theme.green.opacity(0.5) : Theme.mist.opacity(0.6), lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .disabled(sent)
     }
 }
@@ -247,14 +307,14 @@ struct TimeZoneChangeBanner: View {
                         }
                         .font(Theme.sans(13, .bold))
                         .foregroundStyle(Theme.green)
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressable)
                     }
                     Button("Got it") {
                         withAnimation(Theme.spring) { state.pendingTravelNotice = nil }
                     }
                     .font(Theme.sans(13, .semibold))
                     .foregroundStyle(Theme.inkMuted)
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                     Spacer(minLength: 0)
                 }
                 .id(notice.id)
@@ -303,7 +363,7 @@ struct TravelSuggestionBanner: View {
                 Button("Not now") { withAnimation(Theme.spring) { dismissed = true } }
                     .font(Theme.sans(12, .semibold))
                     .foregroundStyle(Theme.inkMuted)
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 Button("Enable") {
                     withAnimation(Theme.spring) { state.setTraveling(true) }
                 }
@@ -312,7 +372,7 @@ struct TravelSuggestionBanner: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .background(Capsule().fill(Theme.qadaBlue))
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
             .padding(12)
             .background(Theme.qadaBlue.opacity(0.10),
@@ -325,3 +385,278 @@ struct TravelSuggestionBanner: View {
 // v3.6: gone from Today — the "Can't pray right now?" flow lives in Settings
 // (BreakAndTravelCard), and resuming asks WHEN you started praying again
 // (ResumeSheet in Views/Recovery).
+
+
+/// Story-style photo viewer (2026-11-26). The photo shows WHOLE in the
+/// middle, with a blurred copy of itself filling the screen behind it; who /
+/// when on top, caption and place under it. The ways to move are drawn, not
+/// guessed: a grabber says "swipe down to close", and with more than one post
+/// there are ‹ › buttons and an "n of m" between them (tapping the photo's
+/// left / right half does the same).
+struct PhotoViewer: View {
+    let entries: [GridEntry]
+    let prayer: Prayer
+    /// Each photo's own prayer when the set spans several (a day, a week,
+    /// starred) — 2026-11-27: the header said the first photo's prayer for
+    /// every photo after it.
+    var prayerByEntry: [String: Prayer] = [:]
+    /// Photos from different days (a week, starred) show the day too.
+    var showsDate = false
+    let onClose: () -> Void
+
+    @State private var index: Int
+    @State private var position: Int?
+    @State private var dragY: CGFloat = 0
+
+    init(entries: [GridEntry], start: GridEntry, prayer: Prayer,
+         prayerByEntry: [String: Prayer] = [:], showsDate: Bool = false,
+         onClose: @escaping () -> Void) {
+        self.prayerByEntry = prayerByEntry
+        self.showsDate = showsDate
+        let posted = entries.filter { if case .posted = $0.state { return true }; return false }
+        let list = posted.isEmpty ? [start] : posted
+        self.entries = list
+        self.prayer = prayer
+        self.onClose = onClose
+        let first = list.firstIndex { $0.id == start.id } ?? 0
+        _index = State(initialValue: first)
+        _position = State(initialValue: first)
+    }
+
+    private var entry: GridEntry { entries[min(index, entries.count - 1)] }
+    private var many: Bool { entries.count > 1 }
+
+    var body: some View {
+        ZStack {
+            // A fixed dark ground. It used to be the photo re-blurred at full
+            // screen on every swipe, which is most of what stuttered.
+            LinearGradient(colors: [Color(hex: 0x1A2420), Color(hex: 0x0B0F0D)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+
+            VStack(spacing: 14) {
+                header
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
+                // Native paging (2026-11-26): every photo laid side by side,
+                // the system doing the finger-following, snapping and
+                // momentum. Neighbours are already loaded when you arrive.
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(entries.indices, id: \.self) { i in
+                            StoryPhoto(entry: entries[i])
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                                .padding(.horizontal, 20)
+                                .containerRelativeFrame(.horizontal)
+                                .id(i)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: $position)
+                .scrollDisabled(!many)
+                // The page counts as changed once it is past HALFWAY — the
+                // name, dots and buttons move with your finger instead of
+                // popping in after the scroll has settled.
+                .onScrollGeometryChange(for: Int.self) { geo in
+                    guard geo.containerSize.width > 0 else { return 0 }
+                    return Int((geo.contentOffset.x / geo.containerSize.width).rounded())
+                } action: { _, page in
+                    let p = min(max(page, 0), entries.count - 1)
+                    guard p != index else { return }
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(.easeInOut(duration: 0.22)) { index = p }
+                }
+                if let caption = entry.caption, !caption.isEmpty {
+                    Text(caption)
+                        .font(Theme.sans(17, .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 20)
+                }
+                if many { pager.padding(.horizontal, 20) }
+            }
+            .padding(.bottom, 8)
+        }
+        .offset(y: max(0, dragY))
+        .opacity(1 - min(0.4, max(0, dragY) / 600))
+        // Down to close. Only a clearly vertical drag counts, so it never
+        // fights the sideways paging.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 20)
+                .onChanged { v in
+                    guard v.translation.height > abs(v.translation.width) * 1.4 else { return }
+                    dragY = v.translation.height
+                }
+                .onEnded { v in
+                    if dragY > 120 { close() }
+                    else { withAnimation(Theme.spring) { dragY = 0 } }
+                })
+        .transition(.opacity)
+    }
+
+    /// A friend's name says whose photo is next; your own name says nothing
+    /// (2026-11-27: "Haashim >" through a set of only your photos).
+    private func pagerName(_ e: GridEntry, fallback: String) -> String {
+        e.member.isYou ? fallback : e.member.name
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Text(entry.member.emoji)
+                .font(.system(size: 18))
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(.white.opacity(0.2)))
+            VStack(alignment: .leading, spacing: 1) {
+                // Name with the time beside it, then the prayer and place as
+                // small chips — not one "A · B · C" string (2026-11-26).
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(entry.member.isYou ? "You" : entry.member.name)
+                        .font(Theme.sans(17, .heavy))
+                        .contentTransition(.opacity)
+                    if case .posted(_, _, let at) = entry.state {
+                        Text(showsDate ? at.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
+                                       : at.formatted(date: .omitted, time: .shortened))
+                            .font(Theme.sans(13, .semibold))
+                            .opacity(0.7)
+                            .contentTransition(.opacity)
+                    }
+                }
+                HStack(spacing: 14) {
+                    let shown = prayerByEntry[entry.id] ?? prayer
+                    infoChip("\(shown.emoji) \(shown.displayName)")
+                    if let place = entry.placeLabel { infoChip(place) }
+                }
+            }
+            Spacer()
+            Button { close() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .bold))
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(.white.opacity(0.18)))
+            }
+            .buttonStyle(.pressable)
+            .accessibilityLabel("Close")
+        }
+        .foregroundStyle(.white)
+    }
+
+    /// Plain icon + text, no capsule — the pills read as buttons.
+    private func infoChip(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.sans(13, .semibold))
+            .opacity(0.85)
+            .lineLimit(1)
+    }
+
+    /// Dots say "there's more, sideways"; the buttons say WHO is next.
+    private var pager: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 6) {
+                ForEach(entries.indices, id: \.self) { i in
+                    Capsule()
+                        .fill(.white.opacity(i == index ? 0.95 : 0.35))
+                        .frame(width: i == index ? 18 : 7, height: 7)
+                }
+            }
+            .animation(Theme.spring, value: index)
+            HStack {
+                pagerButton(name: index > 0 ? pagerName(entries[index - 1], fallback: "Previous") : nil,
+                            leading: true) { step(-1) }
+                Spacer()
+                pagerButton(name: index < entries.count - 1 ? pagerName(entries[index + 1], fallback: "Next") : nil,
+                            leading: false) { step(1) }
+            }
+        }
+    }
+
+    private func pagerButton(name: String?, leading: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if leading { Image(systemName: "chevron.left") }
+                Text(name ?? "")
+                    .lineLimit(1)
+                if !leading { Image(systemName: "chevron.right") }
+            }
+            .font(Theme.sans(14, .bold))
+            .foregroundStyle(.white)
+            .contentTransition(.opacity)
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .background(Capsule().fill(.white.opacity(0.18)))
+        }
+        .buttonStyle(.pressable)
+        // Fades and settles in rather than appearing in one frame.
+        .opacity(name == nil ? 0 : 1)
+        .scaleEffect(name == nil ? 0.92 : 1)
+        .animation(.easeInOut(duration: 0.22), value: name)
+        .disabled(name == nil)
+    }
+
+    private func step(_ delta: Int) {
+        let next = index + delta
+        guard entries.indices.contains(next) else { return }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) { position = next }
+    }
+
+    private func close() {
+        withAnimation(Theme.spring) { onClose() }
+    }
+}
+
+/// The picture itself, filling whatever frame it is given.
+struct StoryPhoto: View {
+    let entry: GridEntry
+    @State private var image: UIImage?
+
+    var body: some View {
+        switch entry.state {
+        case .posted(.photo(let filename), _, _):
+            Group {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    Color.black
+                }
+            }
+            .task(id: filename) {
+                let name = filename
+                image = await Task.detached(priority: .userInitiated) { PhotoStore.load(name) }.value
+            }
+        default:
+            GeometryReader { geo in
+                PhotoSquare(entry: entry, size: max(geo.size.width, geo.size.height), bare: true)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+            }
+        }
+    }
+}
+
+
+extension ModalHost {
+    /// Your own photos in the story viewer, starting at `startFilename` —
+    /// Journey's week highlights, starred photos and a day's photos
+    /// (2026-11-27), so every photo grid in Journey opens the same way.
+    func presentMyPhotos(_ posts: [(prayer: Prayer, entry: GridEntry)],
+                         startFilename: String? = nil, startID: String? = nil,
+                         showsDate: Bool) {
+        let start = posts.first { post in
+            if let startID { return post.entry.id == startID }
+            if case .posted(.photo(let file), _, _) = post.entry.state { return file == startFilename }
+            return false
+        } ?? posts.first
+        guard let start else { return }
+        let prayers = Dictionary(posts.map { ($0.entry.id, $0.prayer) }, uniquingKeysWith: { a, _ in a })
+        presentFullScreen {
+            PhotoViewer(entries: posts.map(\.entry), start: start.entry, prayer: start.prayer,
+                        prayerByEntry: prayers, showsDate: showsDate) { [weak self] in
+                self?.dismissFullScreen()
+            }
+        }
+    }
+}

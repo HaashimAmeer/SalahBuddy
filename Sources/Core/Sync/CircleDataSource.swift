@@ -65,6 +65,11 @@ protocol CircleDataSource {
     /// one. Same resolution rule as `photoPath`, for the same reason.
     func caption(forMember id: String, prayer: Prayer, dayKey: String,
                  asOf now: Date) -> String?
+
+    /// 2026-11-27: roughly where a member's post was (~1 km), for the
+    /// Circle map. Only ever a masjid or an on-the-go spot.
+    func spot(forMember id: String, prayer: Prayer, dayKey: String,
+              window: PrayerWindow?, asOf now: Date) -> (latitude: Double, longitude: Double)?
 }
 
 extension CircleDataSource {
@@ -80,6 +85,11 @@ extension CircleDataSource {
 
     func caption(forMember id: String, prayer: Prayer, dayKey: String,
                  asOf now: Date) -> String? {
+        nil
+    }
+
+    func spot(forMember id: String, prayer: Prayer, dayKey: String,
+              window: PrayerWindow?, asOf now: Date) -> (latitude: Double, longitude: Double)? {
         nil
     }
 }

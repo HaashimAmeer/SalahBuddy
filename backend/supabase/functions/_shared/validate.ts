@@ -16,12 +16,13 @@ const UUID_RE =
 /// `dayKey` is the client-computed SCHEDULE day ("yyyy-MM-dd", local time).
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-export const NOTIFY_KINDS = ["post", "join", "nudge"] as const;
+export const NOTIFY_KINDS = ["post", "join", "nudge", "salam"] as const;
 export type NotifyKind = typeof NOTIFY_KINDS[number];
 
 export type NotifyRequest =
   | { kind: "post"; postId: string }
   | { kind: "join" }
+  | { kind: "salam"; recipientId: string }
   | {
     kind: "nudge";
     recipientId: string;
@@ -100,6 +101,16 @@ export function parseNotifyRequest(body: unknown): NotifyRequest {
     }
     case "join":
       return { kind: "join" };
+    case "salam": {
+      if (!isUuid(raw.recipientId)) {
+        throw new HttpError(
+          400,
+          "invalid_recipient_id",
+          "recipientId must be a uuid",
+        );
+      }
+      return { kind: "salam", recipientId: raw.recipientId.toLowerCase() };
+    }
     case "nudge": {
       if (!isUuid(raw.recipientId)) {
         throw new HttpError(

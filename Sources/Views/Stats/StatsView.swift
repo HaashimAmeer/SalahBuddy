@@ -10,11 +10,14 @@ struct StatsView: View {
     @State private var displayedMonth: Date = AppClock.now
     @State private var selectedSummary: DayPhotoSummary?
     @State private var showLevelRoad = false
-    @State private var showScoring = false
-    @State private var showTitleInfo = false
-    @State private var selectedBadge: Badge?
+    /// Journey's info pop-ups go through the app's one card host. They used to
+    /// be `@State` here, and opening one re-evaluated this whole page — the
+    /// chart, the calendar, every challenge — which is the delay that showed on
+    /// "How scoring works" (2026-11-26).
+    @Environment(ModalHost.self) private var modalHost
 
     var body: some View {
+        NavigationStack {
         ZStack {
             Theme.bg.ignoresSafeArea()
             ScrollViewReader { proxy in
@@ -26,11 +29,11 @@ struct StatsView: View {
                         // + badges block as one "your progress" unit.
                         VStack(spacing: 16) {
                             levelCard
-                            scoringRow
                             badgeStrip
                         }
                         .tutorialTarget(.journey)
                         weeklyXPCard
+                        MissPatternsCard()
                         // v3.9: last week's payoff sits right under the live
                         // 7-day chart — recent past, then all-time below.
                         weeklyRecapCard
@@ -40,58 +43,30 @@ struct StatsView: View {
                         // v3.8: challenges surfaced above memories (design
                         // session) — they were buried at the bottom.
                         challengesCard
-                        // v5 (mockup): your starred photos, above the
-                        // calendar they were starred from.
-                        StarredStrip()
+                        // Starred lives INSIDE Memories now (2026-11-26):
+                        // you star from the calendar, so the shelf sits on
+                        // top of it rather than as a card of its own.
                         photoCalendarCard
-                        statTiles
+                        // Places sits with Memories (2026-11-27): both answer
+                        // "where and how have I been praying".
                         placesCard
+                        statTiles
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 24)
                 }
             }
 
-            // v3.6: centered modals (design session) — nicer than a bottom
-            // sheet, X to dismiss.
-            if showScoring {
-                CenteredModal(onClose: { withAnimation(Theme.spring) { showScoring = false } }) {
-                    ScoringExplainerContent()
-                }
-                .zIndex(5)
-            }
-            if showTitleInfo {
-                CenteredModal(onClose: { withAnimation(Theme.spring) { showTitleInfo = false } }) {
-                    titleInfoContent
-                }
-                .zIndex(5)
-            }
-            // v3.6: tap a badge ("Kindling"?) to see what it takes to earn.
-            if let badge = selectedBadge {
-                CenteredModal(onClose: { withAnimation(Theme.spring) { selectedBadge = nil } }) {
-                    badgeInfoContent(badge)
-                }
-                .zIndex(5)
-            }
         }
-        // NO implicit .animation(_:value:) here. All three of these were
-        // doubles: every site that sets showScoring / showTitleInfo /
-        // selectedBadge already wraps it in withAnimation(Theme.spring), so
-        // tapping "Seeker" ran the same spring twice. And an implicit
-        // animation at the ROOT of this view installs a context over the whole
-        // page — the scroll content, the badge wall, the calendar — so a modal
-        // appearing made SwiftUI reconsider all of it, which is what the
-        // stutter was. CenteredModal brings its own
-        // .scale+.opacity transition, driven by the withAnimation at each
-        // mutation site (open AND close, see above), which is where the intent
-        // actually lives.
-        .sheet(item: $selectedSummary) { summary in
+        .toolbar(.hidden, for: .navigationBar)
+        // A day's photos and the level road are pages, pushed (2026-11-26).
+        .navigationDestination(item: $selectedSummary) { summary in
             DayPhotoSheet(summary: summary)
-                .environmentObject(state)
+                .pushedPage()
         }
-        .sheet(isPresented: $showLevelRoad) {
+        .navigationDestination(isPresented: $showLevelRoad) {
             LevelRoadSheet()
-                .environmentObject(state)
+        }
         }
     }
 
@@ -105,34 +80,22 @@ struct StatsView: View {
                 .foregroundStyle(Theme.green.opacity(0.55))
                 .offset(y: -6)
             Spacer()
+            // "How scoring works" as a ? by the title (2026-11-26) — it was a
+            // full-width card for something people open once or twice.
+            Button {
+                modalHost.present { ScoringExplainerContent() }
+            } label: {
+                Image(systemName: "questionmark")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Theme.inkDeep)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Theme.surface))
+                    .shadow(color: .black.opacity(0.06), radius: 4, y: 2)
+            }
+            .buttonStyle(.pressable)
+            .accessibilityLabel("How scoring works")
         }
         .padding(.top, 16)
-    }
-
-    /// v3.6: "How scoring works" lives here now (moved from Settings) — a
-    /// little box right under the levels, like it looked on the old profile.
-    private var scoringRow: some View {
-        Button {
-            withAnimation(Theme.spring) { showScoring = true }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "questionmark.circle.fill")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Theme.gold)
-                Text("How scoring works")
-                    .font(Theme.sans(14, .semibold))
-                    .foregroundStyle(Theme.inkDeep)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(Theme.inkMuted)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
-        }
-        .buttonStyle(.plain)
-        .frame(maxWidth: .infinity)
-        .cardStyle()
     }
 
     /// What the current level title means — tap the chip on the level row.
@@ -163,11 +126,13 @@ struct StatsView: View {
                     .contentTransition(.numericText())
                 // v3.6: tap the title to learn what it means.
                 Button {
-                    withAnimation(Theme.spring) { showTitleInfo = true }
+                    modalHost.present { titleInfoContent }
                 } label: {
                     HStack(spacing: 3) {
                         Text(state.levelTitle)
                             .font(Theme.sans(12, .bold))
+                            .lineLimit(1)
+                            .fixedSize()
                         Image(systemName: "info.circle")
                             .font(.system(size: 9, weight: .bold))
                     }
@@ -176,7 +141,7 @@ struct StatsView: View {
                     .padding(.vertical, 3)
                     .background(Capsule().fill(Theme.green))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 Spacer()
                 Text("\(state.xpIntoLevel)/\(state.xpNeededForLevel) XP")
                     .font(Theme.sans(12, .bold))
@@ -210,24 +175,7 @@ struct StatsView: View {
     /// v3.2: badges out of hiding — a horizontal strip right under the level
     /// row, earned first.
     private var badgeStrip: some View {
-        let earned = Badges.all.filter { state.profile.earnedBadges[$0.id] != nil }
-        let unearned = Badges.all.filter { state.profile.earnedBadges[$0.id] == nil }
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 14) {
-                ForEach(earned + unearned) { badge in
-                    // v3.6: tap a badge to see what it means / how to earn it.
-                    Button {
-                        withAnimation(Theme.spring) { selectedBadge = badge }
-                    } label: {
-                        BadgeIcon(badge: badge, earned: state.profile.earnedBadges[badge.id] != nil)
-                            .frame(width: 64)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-        }
+        BadgeShelf { badge in modalHost.present { badgeInfoContent(badge) } }
     }
 
     /// What a badge is and how it's earned (tap "Kindling" etc.).
@@ -385,6 +333,23 @@ struct StatsView: View {
                                 PhotoThumb(filename: filename, pixelSize: 320)
                                     .frame(width: 96, height: 96)
                                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        modalHost.presentMyPhotos(
+                                            state.myPhotoPosts(filenames: recap.photoFilenames),
+                                            startFilename: filename, showsDate: true)
+                                    }
+                                    // The same photo starred in Memories.
+                                    .overlay(alignment: .topTrailing) {
+                                        if state.isStarred(filename) {
+                                            Image(systemName: "star.fill")
+                                                .font(.system(size: 11, weight: .bold))
+                                                .foregroundStyle(Theme.gold)
+                                                .frame(width: 22, height: 22)
+                                                .background(Circle().fill(.black.opacity(0.35)))
+                                                .padding(6)
+                                        }
+                                    }
                             }
                         }
                         .padding(.vertical, 1)
@@ -398,7 +363,7 @@ struct StatsView: View {
                               value: "\(recap.prayersLogged)", label: "Prayers")
                     if let best = recap.bestDay {
                         recapTile(symbol: "bolt.fill", color: Theme.green,
-                                  value: bestDayLabel(best), label: "Best · \(best.xp) XP")
+                                  value: bestDayLabel(best), label: "Best: \(best.xp) XP")
                     }
                 }
             }
@@ -556,9 +521,9 @@ struct StatsView: View {
     private func bestDayTitle(_ best: AppState.CircleWeekRecap.BestDay) -> String {
         let who: String = best.member.isYou ? "You" : best.member.name
         guard let date = AppClock.date(fromDayKey: best.dayKey) else {
-            return "\(who) · \(best.xp) XP"
+            return "\(who), \(best.xp) XP"
         }
-        return "\(who) · \(shortWeekday(date)) · \(best.xp) XP"
+        return "\(who) on \(shortWeekday(date)), \(best.xp) XP"
     }
 
     /// Where you finished — skipped when you wore the crown, because the row
@@ -606,7 +571,7 @@ struct StatsView: View {
                         .frame(width: 30, height: 30)
                         .background(Circle().fill(Theme.greenSoft))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 Button { shiftMonth(1) } label: {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 14, weight: .bold))
@@ -614,9 +579,11 @@ struct StatsView: View {
                         .frame(width: 30, height: 30)
                         .background(Circle().fill(Theme.greenSoft.opacity(canGoForward ? 1 : 0.4)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .disabled(!canGoForward)
             }
+
+            StarredStrip()
 
             Text(monthTitle)
                 .font(Theme.sans(15, .bold))
@@ -672,6 +639,13 @@ struct StatsView: View {
         let isExcused = state.profile.excusedDayKeys.contains(day.dayKey)
         let logged = loggedCount(dayKey: day.dayKey)
         let hasPhotos = (summary?.photoFilenames.isEmpty == false)
+        // Days before this install are not "None" days — drawn like the
+        // future (faded) instead of the grey that means "prayed nothing".
+        // Still tappable, so a make-up for them can be added from the sheet.
+        // dayKeys are "yyyy-MM-dd", so string order is date order.
+        let beforeJoining = logged == 0 && !isExcused
+            && day.dayKey < AppClock.dayKey(for: state.profile.joinedAt)
+        let faded = isFuture || beforeJoining
 
         Button {
             // v3.6: ANY past day opens — photo-less days too, so a forgotten
@@ -679,7 +653,7 @@ struct StatsView: View {
             selectedSummary = summary ?? state.daySummary(dayKey: day.dayKey, date: day.date)
         } label: {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(dayColor(logged: logged, excused: isExcused, future: isFuture))
+                .fill(dayColor(logged: logged, excused: isExcused, future: faded))
                 .aspectRatio(1, contentMode: .fit)
                 .overlay {
                     if isExcused {
@@ -689,7 +663,7 @@ struct StatsView: View {
                     } else {
                         Text("\(day.dayNumber)")
                             .font(Theme.sans(11, logged > 0 ? .bold : .semibold))
-                            .foregroundStyle(logged > 0 ? .white : Theme.inkMuted.opacity(isFuture ? 0.4 : 0.8))
+                            .foregroundStyle(logged > 0 ? .white : Theme.inkMuted.opacity(faded ? 0.4 : 0.8))
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
@@ -701,7 +675,7 @@ struct StatsView: View {
                     }
                 }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .disabled(isFuture && !hasPhotos)
         .overlay {
             if day.dayKey == todayKey {
@@ -840,6 +814,25 @@ struct StatsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 sectionTitle("Places you've prayed", symbol: "mappin.and.ellipse", color: Theme.qadaBlue)
 
+                // A real map of YOUR places (2026-11-27), Home and Work
+                // included — it is drawn from this phone's own logs and
+                // never leaves it.
+                let pins = PlacesMap.myPins(logs: state.logs, saved: state.settings.savedPlaces)
+                if RemoteConfig.shared.isEnabled(.placesMap) {
+                    if pins.isEmpty {
+                        Label("Tag where you pray when you post, and it shows up on your map.",
+                              systemImage: "map")
+                            .font(Theme.sans(12.5, .semibold))
+                            .foregroundStyle(Theme.inkMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        PlacesMapView(pins: pins, height: 210, title: "Where you've prayed")
+                        Label("Only on your phone", systemImage: "lock.fill")
+                            .font(Theme.sans(11.5, .semibold))
+                            .foregroundStyle(Theme.inkMuted)
+                    }
+                }
+
                 HStack(spacing: 10) {
                     ForEach(stats.counts, id: \.tag) { item in
                         VStack(spacing: 4) {
@@ -861,20 +854,37 @@ struct StatsView: View {
                 }
 
                 if !stats.spots.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
+                    // A proper list, full width like the stat rows above
+                    // (2026-11-26) — was a loose left-aligned column of pins.
+                    VStack(alignment: .leading, spacing: 8) {
                         Text("Spots on the go")
-                            .font(Theme.sans(12, .bold))
+                            .font(Theme.sans(13, .bold))
                             .foregroundStyle(Theme.inkMuted)
-                        ForEach(stats.spots.prefix(5), id: \.self) { spot in
-                            HStack(spacing: 6) {
-                                Image(systemName: "mappin.circle.fill")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(Theme.qadaBlue)
-                                Text(spot)
-                                    .font(Theme.sans(13, .semibold))
-                                    .foregroundStyle(Theme.inkDeep)
+                            .padding(.top, 4)
+                        VStack(spacing: 0) {
+                            let spots = Array(stats.spots.prefix(5))
+                            ForEach(Array(spots.enumerated()), id: \.element) { i, spot in
+                                HStack(spacing: 12) {
+                                    Text(PlaceTag.onTheGo.emoji)
+                                        .font(.system(size: 15))
+                                        .frame(width: 32, height: 32)
+                                        .background(Circle().fill(Theme.surface))
+                                    Text(spot)
+                                        .font(Theme.sans(14.5, .semibold))
+                                        .foregroundStyle(Theme.inkDeep)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 8)
+                                    let times = spotCount(spot)
+                                    Text(times == 1 ? "Once" : "\(times) times")
+                                        .font(Theme.sans(13, .bold))
+                                        .foregroundStyle(Theme.inkMuted)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                if i < spots.count - 1 { Divider().padding(.leading, 56) }
                             }
                         }
+                        .background(Theme.bg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                 }
             }
@@ -882,6 +892,10 @@ struct StatsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .cardStyle()
         }
+    }
+
+    private func spotCount(_ name: String) -> Int {
+        state.logs.filter { $0.placeTag == .onTheGo && $0.placeName == name }.count
     }
 
     // MARK: - Personal challenges (v2)
@@ -931,9 +945,7 @@ private struct DayPhotoSheet: View {
     let summary: DayPhotoSummary
     @EnvironmentObject private var state: AppState
     @Environment(\.dismiss) private var dismiss
-    /// v5: the missed prayer whose "Log it" was tapped — the sheet asks which
-    /// of the two things actually happened before writing anything.
-    @State private var askingFor: Prayer?
+    @Environment(ModalHost.self) private var modalHost
 
     var body: some View {
         ZStack {
@@ -942,15 +954,15 @@ private struct DayPhotoSheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     sheetHeader
                     recapRow
-                    photoStrip
+                    // ONE timeline of the day (2026-11-26): each prayer in
+                    // order, its photo under it — not a photo carousel on top
+                    // and the same photos again as thumbnails in a list.
                     prayerDetailCard
                 }
                 .padding(16)
                 .padding(.bottom, 24)
             }
         }
-        .presentationDetents([.large, .medium])
-        .presentationDragIndicator(.visible)
     }
 
     private var sheetHeader: some View {
@@ -962,16 +974,8 @@ private struct DayPhotoSheet: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.gold)
             Spacer()
-            Button { dismiss() } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(Theme.inkMuted)
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(Theme.greenSoft))
-            }
-            .buttonStyle(.plain)
         }
-        .padding(.top, 14)
+        .padding(.top, 4)
     }
 
     private var recapRow: some View {
@@ -996,50 +1000,6 @@ private struct DayPhotoSheet: View {
             .background(Capsule().fill(color.opacity(0.18)))
     }
 
-    /// v3.9: photo-less days used to open with a silent empty strip — since
-    /// v3.6 ANY past day opens here, so most of them have no photos at all.
-    @ViewBuilder
-    private var photoStrip: some View {
-        if summary.photoFilenames.isEmpty {
-            HStack(spacing: 10) {
-                Image(systemName: "camera.fill")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Theme.green.opacity(0.55))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("No photos from this day")
-                        .font(Theme.sans(14, .bold))
-                        .foregroundStyle(Theme.inkDeep)
-                    Text("Prayers you post with the camera show up here.")
-                        .font(Theme.sans(12, .semibold))
-                        .foregroundStyle(Theme.inkMuted)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Theme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .strokeBorder(Theme.greenSoft,
-                                          style: StrokeStyle(lineWidth: 2, dash: [6, 5]))
-                    )
-            )
-        } else {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(summary.photoFilenames, id: \.self) { filename in
-                        PhotoThumb(filename: filename, pixelSize: 640)
-                            .frame(width: 190, height: 190)
-                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            .overlay(alignment: .topTrailing) { starButton(filename) }
-                    }
-                }
-            }
-        }
-    }
-
     /// v5 (mockup): star a photo to keep it in Journey's "Starred" strip.
     private func starButton(_ filename: String) -> some View {
         let starred = state.isStarred(filename)
@@ -1053,13 +1013,13 @@ private struct DayPhotoSheet: View {
                 .frame(width: 36, height: 36)
                 .background(Circle().fill(.black.opacity(0.35)))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .padding(8)
         .accessibilityLabel(starred ? "Unstar photo" : "Star photo")
     }
 
     /// v3.6: past days are editable here — "I made it up but forgot to log
-    /// it". Recent edits (≤2 days) still earn qada XP; older ones earn 0.
+    /// it". Since 2026-11-26 these earn no XP (see `GameEngine.lateEditXP`).
     private var isEditablePastDay: Bool {
         summary.id < AppClock.dayKey(for: AppClock.now)
     }
@@ -1067,11 +1027,8 @@ private struct DayPhotoSheet: View {
     private var prayerDetailCard: some View {
         let dayLogs = state.logs.filter { $0.dayKey == summary.id }
         return VStack(alignment: .leading, spacing: 12) {
-            Text("Prayers")
-                .font(Theme.sans(16, .bold))
-                .foregroundStyle(Theme.inkDeep)
-
-            ForEach(Prayer.allCases) { prayer in
+            ForEach(Array(Prayer.allCases.enumerated()), id: \.element) { i, prayer in
+                if i > 0 { Divider() }
                 // latestLog, not `first`: a travel day can hold TWO logs for
                 // one prayer, and the week grid draws the later one. `first`
                 // drew the other, so the same date showed a different tier and
@@ -1094,24 +1051,6 @@ private struct DayPhotoSheet: View {
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardStyle()
-        .confirmationDialog(askingFor.map { "\($0.emoji) \($0.displayName)" } ?? "",
-                            isPresented: Binding(get: { askingFor != nil },
-                                                 set: { if !$0 { askingFor = nil } }),
-                            titleVisibility: .visible,
-                            presenting: askingFor) { prayer in
-            let xp = state.lateEditXP(forDayKey: summary.id)
-            Button("I prayed it on time, just forgot to log") {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(Theme.spring) { state.logForgot(prayer, dayKey: summary.id) }
-            }
-            Button(xp > 0 ? "I made it up later · +\(xp) XP" : "I made it up later") {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(Theme.spring) { state.logPastMakeUp(prayer, dayKey: summary.id) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("Logged late, a prayer on time earns no XP — logging as you pray is what counts. It still shows as prayed.")
-        }
     }
 
     private func hasEditableMiss(_ dayLogs: [PrayerLog]) -> Bool {
@@ -1122,6 +1061,57 @@ private struct DayPhotoSheet: View {
     }
 
     private func prayerRow(prayer: Prayer, log: PrayerLog?, excused: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            prayerLine(prayer: prayer, log: log, excused: excused)
+            if let log, let filename = log.photoFilename {
+                dayPhoto(log: log, filename: filename)
+            }
+        }
+    }
+
+    /// The prayer's photo, inline under its row: 4:3, caption on the photo,
+    /// place in the corner, the star top-right. Tap for full screen.
+    private func dayPhoto(log: PrayerLog, filename: String) -> some View {
+        GeometryReader { geo in
+            PhotoThumb(filename: filename, pixelSize: 900)
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
+        }
+        .aspectRatio(4 / 3, contentMode: .fit)
+        .overlay(alignment: .bottomLeading) {
+            VStack(alignment: .leading, spacing: 4) {
+                if let caption = log.caption, !caption.isEmpty {
+                    Text(caption)
+                        .font(Theme.sans(15, .semibold))
+                        .lineLimit(3)
+                }
+                if let place = AppState.placeLabel(for: log) {
+                    Text(place)
+                        .font(Theme.sans(12, .bold))
+                        .opacity(0.9)
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.top, 36)
+            .padding(.bottom, 12)
+            .background(LinearGradient(colors: [.black.opacity(0), .black.opacity(0.5)],
+                                       startPoint: .top, endPoint: .bottom))
+            .allowsHitTesting(false)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture { openFullScreen(log) }
+        .overlay(alignment: .topTrailing) { starButton(filename) }
+    }
+
+    private func openFullScreen(_ log: PrayerLog) {
+        modalHost.presentMyPhotos(state.myPhotoPosts(dayKey: summary.id),
+                                  startID: log.id.uuidString, showsDate: false)
+    }
+
+    private func prayerLine(prayer: Prayer, log: PrayerLog?, excused: Bool) -> some View {
         HStack(spacing: 10) {
             Circle()
                 .fill(rowColor(log: log, excused: excused))
@@ -1141,17 +1131,14 @@ private struct DayPhotoSheet: View {
                     .font(Theme.sans(13, .bold))
                     .foregroundStyle(rowColor(log: log, excused: excused))
             }
-            if let filename = log?.photoFilename {
-                PhotoThumb(filename: filename)
-                    .frame(width: 34, height: 34)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
         }
     }
 
     private func makeUpButton(_ prayer: Prayer) -> some View {
         Button {
-            askingFor = prayer
+            // The app's own centred card (2026-11-26), not the iOS action sheet.
+            let day = summary.id
+            modalHost.present { LogPastPrayerCard(prayer: prayer, dayKey: day) }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "plus.circle.fill")
@@ -1164,7 +1151,7 @@ private struct DayPhotoSheet: View {
             .padding(.vertical, 5)
             .background(Capsule().fill(Theme.qadaBlue.opacity(0.10)))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     private func rowColor(log: PrayerLog?, excused: Bool) -> Color {
@@ -1178,7 +1165,7 @@ private struct DayPhotoSheet: View {
         if let log {
             let time = log.loggedAt.formatted(.dateTime.hour().minute())
             if log.tier == .forgot { return log.tier.label }
-            return log.tier.isInWindow ? "\(log.tier.label) · \(time)" : "Made up · \(time)"
+            return log.tier.isInWindow ? "\(log.tier.label) at \(time)" : "Made up at \(time)"
         }
         return excused ? "Excused" : "Missed"
     }
@@ -1195,15 +1182,17 @@ struct ScoringExplainerContent: View {
                 .font(Theme.sans(20, .bold))
                 .foregroundStyle(Theme.inkDeep)
 
-            ScrollView(showsIndicators: false) {
+            // No scroll view of its own: the card (or page) it sits in
+            // scrolls it whole, title included. An inner one scrolled the
+            // body under a stuck title (2026-11-26).
                 VStack(alignment: .leading, spacing: 14) {
                     section("⏱ Pray early, earn more") {
                         row("First quarter of the window", "+30 XP", Theme.green)
                         row("Second quarter", "+20 XP", Theme.green)
                         row("Third quarter", "+15 XP", Theme.amber)
                         row("Final quarter", "+12 XP", Theme.amber)
-                        row("Made up later (Qada)", "+\(LogTier.qada.xp) XP", Theme.qadaBlue)
-                        row("Prayed on time, logged later", "+\(LogTier.forgot.xp) XP", Theme.sage)
+                        row("Made up the same day (Qada)", "+\(LogTier.qada.xp) XP", Theme.qadaBlue)
+                        row("Logged after the day is over", "+0 XP", Theme.sage)
                     }
                     section("🤝 Praying in a group") {
                         bullet("Prayed in jamaat (or Jumma on Friday)? Your prayer is lifted to 30 XP.")
@@ -1227,8 +1216,6 @@ struct ScoringExplainerContent: View {
                     }
                 }
                 .padding(.bottom, 4)
-            }
-            .frame(maxHeight: 380)
         }
     }
 
@@ -1316,44 +1303,175 @@ private struct PhotoThumb: View {
 
 // MARK: - Starred (v5 mockup)
 
-/// Your starred photos, newest star first. Explains itself while empty.
+/// Your starred photos, newest star first — the top row of the Memories
+/// card. While empty it is one quiet line, not a section explaining itself.
 private struct StarredStrip: View {
     @EnvironmentObject private var state: AppState
+    @Environment(ModalHost.self) private var modalHost
 
     var body: some View {
         let starred = state.starredPhotoFilenames
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text("⭐ Starred")
-                    .font(Theme.sans(17, .bold))
+        if starred.isEmpty {
+            Label("Star a photo from a day below to keep it up here", systemImage: "star")
+                .font(Theme.sans(12.5, .semibold))
+                .foregroundStyle(Theme.inkMuted)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Starred", systemImage: "star.fill")
+                    .font(Theme.sans(14, .bold))
                     .foregroundStyle(Theme.inkDeep)
-                Text("NEW")
-                    .font(Theme.sans(10, .heavy))
-                    .foregroundStyle(Color(hex: 0x7A5600))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(hex: 0xFFF3D1)))
-                Spacer()
-            }
-            if starred.isEmpty {
-                Text("Tap ☆ on any of your photos in Memories to keep it here.")
-                    .font(Theme.sans(13, .semibold))
-                    .foregroundStyle(Theme.inkMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
+                    .labelStyle(StarLabelStyle())
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         ForEach(starred, id: \.self) { filename in
-                            PhotoThumb(filename: filename, pixelSize: 360)
-                                .frame(width: 110, height: 110)
-                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            PhotoThumb(filename: filename, pixelSize: 320)
+                                .frame(width: 96, height: 96)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    modalHost.presentMyPhotos(state.myPhotoPosts(filenames: starred),
+                                                              startFilename: filename, showsDate: true)
+                                }
                         }
                     }
                 }
+                Divider().padding(.top, 4)
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardStyle()
+    }
+}
+
+/// A gold star in front of the label text.
+private struct StarLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) {
+            configuration.icon.foregroundStyle(Theme.gold)
+            configuration.title
+        }
+    }
+}
+
+
+/// `navigationDestination(item:)` needs a `Hashable` item; a summary is
+/// identified by its day.
+extension DayPhotoSummary: Hashable {
+    static func == (lhs: DayPhotoSummary, rhs: DayPhotoSummary) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+
+
+/// "What gets in the way" — the private miss reasons, as patterns with a
+/// gentle tip. Hidden until some prayer has at least two notes in 30 days.
+struct MissPatternsCard: View {
+    @EnvironmentObject private var state: AppState
+
+    var body: some View {
+        let patterns = state.missPatterns()
+        if !patterns.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("What gets in the way")
+                        .font(Theme.sans(18, .bold))
+                        .foregroundStyle(Theme.inkDeep)
+                    Spacer()
+                    Label("Private", systemImage: "lock.fill")
+                        .font(Theme.sans(11, .semibold))
+                        .foregroundStyle(Theme.inkMuted)
+                }
+                ForEach(patterns, id: \.prayer) { p in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(p.prayer.emoji)
+                            Text(p.prayer.displayName)
+                                .font(Theme.sans(15, .bold))
+                                .foregroundStyle(Theme.inkDeep)
+                            Spacer()
+                            Text("\(p.reason.emoji) \(p.reason.label), \(p.count)×")
+                                .font(Theme.sans(13, .semibold))
+                                .foregroundStyle(Theme.inkMuted)
+                        }
+                        if let tip = p.reason.tip {
+                            Text(tip)
+                                .font(Theme.sans(12.5, .semibold))
+                                .foregroundStyle(Theme.inkMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(12)
+                    .background(Theme.bg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cardStyle()
+        }
+    }
+}
+
+
+/// "Log it" on a past day: which of the two things happened. Asked before
+/// anything is written, in the app's own card.
+struct LogPastPrayerCard: View {
+    let prayer: Prayer
+    let dayKey: String
+    @EnvironmentObject private var state: AppState
+    @Environment(\.closeModal) private var close
+
+    var body: some View {
+        let xp = state.lateEditXP(forDayKey: dayKey, prayer: prayer)
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(prayer.emoji) \(prayer.displayName)")
+                    .font(Theme.sans(22, .bold))
+                    .foregroundStyle(Theme.inkDeep)
+                Text("What happened?")
+                    .font(Theme.sans(14, .semibold))
+                    .foregroundStyle(Theme.inkMuted)
+            }
+            option(title: "Prayed on time, forgot to log",
+                   detail: "Shows as prayed. No XP, since it's logged after the fact.",
+                   icon: "checkmark.circle.fill", tint: Theme.green) {
+                state.logForgot(prayer, dayKey: dayKey)
+            }
+            option(title: "Made it up later",
+                   detail: xp > 0 ? "Counts as a make-up, +\(xp) XP."
+                                  : "Shows as made up. No XP, since it's logged after the fact.",
+                   icon: "heart.fill", tint: Theme.qadaBlue) {
+                state.logPastMakeUp(prayer, dayKey: dayKey)
+            }
+        }
+    }
+
+    private func option(title: String, detail: String, icon: String, tint: Color,
+                        action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(Theme.spring) { action() }
+            close()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(tint)
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(tint.opacity(0.14)))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(Theme.sans(15, .bold))
+                        .foregroundStyle(Theme.inkDeep)
+                    Text(detail)
+                        .font(Theme.sans(12.5, .semibold))
+                        .foregroundStyle(Theme.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Theme.inkMuted.opacity(0.6))
+            }
+            .padding(12)
+            .background(Theme.bg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.pressable)
     }
 }

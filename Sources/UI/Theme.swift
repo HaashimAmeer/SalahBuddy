@@ -33,6 +33,15 @@ enum Theme {
         .system(size: size, weight: weight)
     }
 
+    /// Arabic text (2026-11-26): Noto Naskh Arabic, bundled under
+    /// `Sources/Fonts` (SIL OFL) and registered in `UIAppFonts`. A clean,
+    /// light Naskh whose harakat stay legible at small sizes — the system
+    /// Arabic face read heavy and crowded. Variable font, so `weight` moves
+    /// the real weight axis. Falls back to the system font if it is missing.
+    static func arabic(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .custom("Noto Naskh Arabic", size: size).weight(weight)
+    }
+
     /// Legacy alias — v1 call sites keep compiling, now render the v2 sans.
     static func rounded(_ size: CGFloat, _ weight: Font.Weight = .bold) -> Font {
         sans(size, weight)
@@ -85,14 +94,34 @@ extension Color {
 
 /// Standard v2 card chrome: white, cornerRadius 22, flat soft shadow.
 struct CardBackground: ViewModifier {
+    @Environment(\.insideCard) private var insideCard
+
     func body(content: Content) -> some View {
         content
+            .environment(\.insideCard, true)
             .background(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Theme.surface)
-                    .shadow(color: .black.opacity(0.05), radius: 10, x: 0, y: 2)
+                    .fill(Theme.cardFill(nested: insideCard))
+                    .shadow(color: .black.opacity(insideCard ? 0 : 0.05), radius: 10, x: 0, y: 2)
             )
     }
+}
+
+/// Whether a view sits inside a card. A white card on a white card had no
+/// edge at all (Journey's challenges, 2026-11-26), so a nested card takes the
+/// app's mint ground instead — set by `cardStyle()`, read by every card.
+private struct InsideCardKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    var insideCard: Bool {
+        get { self[InsideCardKey.self] }
+        set { self[InsideCardKey.self] = newValue }
+    }
+}
+
+extension Theme {
+    /// White on the mint ground; mint when already on a white card.
+    static func cardFill(nested: Bool) -> Color { nested ? Theme.bg : Theme.surface }
 }
 
 extension View {
@@ -109,6 +138,10 @@ extension View {
 struct CenteredModal<Content: View>: View {
     let onClose: () -> Void
     @ViewBuilder let content: Content
+    @State private var contentHeight: CGFloat = 0
+    /// While the keyboard is up the card keeps its full size and moves to
+    /// the top of the screen instead of shrinking into a scroll (2026-11-27).
+    @State private var keyboardUp = false
 
     var body: some View {
         ZStack {
@@ -116,32 +149,64 @@ struct CenteredModal<Content: View>: View {
                 .ignoresSafeArea()
                 .onTapGesture { close() }
 
-            VStack(spacing: 0) {
-                HStack {
-                    Spacer()
-                    Button { close() } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 24))
-                            .foregroundStyle(Theme.inkMuted.opacity(0.5))
+            // One card that scrolls as a whole — title, close button and
+            // all — and only when it is taller than the screen allows.
+            //
+            // Always the SAME scroll view, sized to its content (2026-11-27).
+            // It was a ViewThatFits choosing between a plain card and a
+            // scrolling one, and the keyboard flips that choice: the swap
+            // rebuilt the text field, which dropped focus, which closed the
+            // keyboard, which swapped it back — a card that jumped and a
+            // field nobody could type in.
+            ScrollView(showsIndicators: false) {
+                cardContent
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                        contentHeight = $0
                     }
-                    .buttonStyle(.plain)
-                }
-                .padding(.top, 14)
-                .padding(.horizontal, 14)
-
-                content
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 20)
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: max(contentHeight, 1))
             .frame(maxWidth: 340)
+            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             .background(
                 RoundedRectangle(cornerRadius: 26, style: .continuous)
                     .fill(Theme.surface)
                     .shadow(color: .black.opacity(0.18), radius: 24, x: 0, y: 8)
             )
             .padding(.horizontal, 24)
+            .padding(.top, keyboardUp ? 6 : 56)
+            .padding(.bottom, 56)
+            .frame(maxHeight: .infinity, alignment: keyboardUp ? .top : .center)
             .transition(.scale(scale: 0.88).combined(with: .opacity))
         }
+        .ignoresSafeArea(.keyboard)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            withAnimation(Theme.spring) { keyboardUp = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(Theme.spring) { keyboardUp = false }
+        }
+    }
+
+    /// The close button sits IN the top corner, level with the content's
+    /// title — not on a row of its own above it, which left a dead band at
+    /// the top of every card (2026-11-26).
+    private var cardContent: some View {
+        content
+            .padding(.horizontal, 20)
+            .padding(.top, 22)
+            .padding(.bottom, 20)
+            .overlay(alignment: .topTrailing) {
+                Button { close() } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(Theme.inkMuted.opacity(0.45))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 16)
+                .padding(.trailing, 14)
+                .accessibilityLabel("Close")
+            }
     }
 
     private func close() {

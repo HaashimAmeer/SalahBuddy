@@ -37,6 +37,12 @@ private struct SoftChunkyStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed && isEnabled
         return configuration.label
+            // Feedback on the press itself, not just the release: a tick
+            // the instant the finger lands, so a hold visibly and physically
+            // registers.
+            .onChange(of: pressed) { _, isDown in
+                if isDown { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+            }
             .background(
                 Capsule()
                     .fill(color)
@@ -45,8 +51,8 @@ private struct SoftChunkyStyle: ButtonStyle {
                     .shadow(color: .black.opacity(isEnabled ? 0.05 : 0),
                             radius: 10, x: 0, y: 2)
             )
-            .scaleEffect(pressed ? 0.97 : 1)
-            .animation(.spring(response: 0.22, dampingFraction: 0.7), value: pressed)
+            .scaleEffect(pressed ? 0.95 : 1)
+            .animation(.spring(response: 0.18, dampingFraction: 0.65), value: pressed)
             .opacity(isEnabled ? 1 : 0.9)
     }
 }

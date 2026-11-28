@@ -8,6 +8,7 @@ import PhotosUI
 /// prayer-time calculation, location (editable when not using the device),
 /// notification options, About, and a DEBUG developer section.
 struct SettingsView: View {
+    @ObservedObject private var photoBackup = PhotoCloudBackup.shared
     @EnvironmentObject private var state: AppState
     // v4: the developer card is where demo and real circles are told apart,
     // and where an account is signed out again.
@@ -19,6 +20,10 @@ struct SettingsView: View {
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
     @State private var showDeniedAlert = false
     @State private var showResetConfirm = false
+    /// Re-renders the Developer row the moment the 7-tap unlock lands.
+    @AppStorage(BuildEnv.developerUnlockKey) private var developerUnlocked = false
+    @State private var versionTaps = 0
+    @ObservedObject private var remoteConfig = RemoteConfig.shared
     /// Confirmation for "Fill 3-week demo history", which rewrites history on
     /// screens you cannot see from here.
     @State private var demoFillReceipt: String?
@@ -54,6 +59,7 @@ struct SettingsView: View {
                         notificationsCard
                         BreakAndTravelCard()
                         navGroup
+                        if BuildEnv.isBeta { betaCard }
                         Text("Made with 🤲 to help you keep all five, every day.")
                             .font(Theme.sans(13, .semibold))
                             .foregroundStyle(Theme.inkMuted)
@@ -67,13 +73,20 @@ struct SettingsView: View {
             .navigationDestination(for: Page.self) { page in
                 detail(page)
             }
+            // Pushed, not sheets (2026-11-26): multi-step flows slide in from
+            // the right like every other Settings page.
+            .navigationDestination(isPresented: $showSignIn) {
+                SignInSheet()
+                    .environmentObject(auth)
+                    .environmentObject(circleService)
+                    .pushedPage()
+            }
+            .navigationDestination(isPresented: $showSavedPlaces) {
+                SavedPlacesSheet()
+                    .environmentObject(state)
+            }
         }
         .tint(Theme.inkDeep)
-        .sheet(isPresented: $showSignIn) {
-            SignInSheet()
-                .environmentObject(auth)
-                .environmentObject(circleService)
-        }
         .onAppear {
             name = state.profile.name
             refreshNotificationStatus()
@@ -103,11 +116,9 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Logs, XP, streak, and badges will be erased. This cannot be undone.")
-        }
-        .sheet(isPresented: $showSavedPlaces) {
-            SavedPlacesSheet()
-                .environmentObject(state)
+            Text(auth.isSignedIn
+                 ? "Logs, XP, streak and badges will be erased from this phone, your account's backup and your iCloud photos. This cannot be undone."
+                 : "Logs, XP, streak, and badges will be erased. This cannot be undone.")
         }
     }
 
@@ -149,7 +160,7 @@ struct SettingsView: View {
                         .padding(.vertical, 12)
                         .background(RoundedRectangle(cornerRadius: 14).fill(Theme.green))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -164,7 +175,7 @@ struct SettingsView: View {
                     Text(state.profile.name.isEmpty ? "Your profile" : state.profile.name)
                         .font(Theme.sans(18, .heavy))
                         .foregroundStyle(Theme.inkDeep)
-                    Text(auth.isSignedIn ? "Signed in · profile & account" : "Profile · not signed in")
+                    Text(auth.isSignedIn ? "Signed in" : "Not signed in")
                         .font(Theme.sans(13, .semibold))
                         .foregroundStyle(Theme.inkMuted)
                 }
@@ -174,7 +185,7 @@ struct SettingsView: View {
             .padding(14)
             .cardStyle()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     /// Everything you choose rather than flip: tap through, like iOS.
@@ -219,7 +230,7 @@ struct SettingsView: View {
             .padding(.vertical, 12)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     private var chevron: some View {
@@ -263,7 +274,7 @@ struct SettingsView: View {
                             .padding(16)
                             .cardStyle()
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressable)
                     case .developer:
                         developerCard
                     }
@@ -289,17 +300,26 @@ struct SettingsView: View {
 
     // MARK: - Profile (v3.6: photo + name, more customizable)
 
-    @State private var avatarItem: PhotosPickerItem?
+    @State private var pickingEmoji = false
 
     private var profileCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             sectionTitle("Profile", symbol: "person.fill", color: Theme.green)
 
             HStack(spacing: 14) {
-                PhotosPicker(selection: $avatarItem, matching: .images) {
-                    avatarView
-                }
-                .buttonStyle(.plain)
+                // Tap the circle → the emoji keyboard (2026-11-27). Your
+                // emoji is your avatar everywhere; there is no photo.
+                Button { pickingEmoji = true } label: { avatarView }
+                    .buttonStyle(.pressable)
+                    .background(
+                        EmojiField(emoji: Binding(
+                            get: { state.profile.avatarEmoji ?? "😄" },
+                            set: { state.setAvatarEmoji($0) }),
+                                   isEditing: $pickingEmoji)
+                            .frame(width: 1, height: 1)
+                            .opacity(0.01)
+                    )
+                    .accessibilityLabel("Change your emoji")
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Your name")
@@ -322,8 +342,8 @@ struct SettingsView: View {
 
             // v3.9: solo users have no circle to be seen by yet.
             Text(state.isSoloMode
-                 ? "Your name and photo go on your posts — and are what your circle will see once you add friends."
-                 : "Your name and photo are what your circle sees.")
+                 ? (pickingEmoji ? "Pick any emoji from the keyboard." : "Tap the circle to pick your emoji. It's what your circle will see beside your name once you add friends.")
+                 : (pickingEmoji ? "Pick any emoji from the keyboard." : "Tap the circle to pick your emoji. Your circle sees it beside your name."))
                 .font(Theme.sans(11.5, .semibold))
                 .foregroundStyle(Theme.inkMuted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -336,9 +356,11 @@ struct SettingsView: View {
                     .font(Theme.sans(12, .bold))
                     .foregroundStyle(Theme.inkMuted)
                 HStack(spacing: 8) {
-                    genderChip(nil, "Prefer not to say", "🌙")
+                    // Same order as onboarding: the answers first, the
+                    // opt-out last.
                     genderChip("brother", "Brother", "🧔🏽‍♂️")
                     genderChip("sister", "Sister", "🧕")
+                    genderChip(nil, "Prefer not to say", "🌙")
                 }
             }
 
@@ -360,16 +382,6 @@ struct SettingsView: View {
         .padding(18)
         .frame(maxWidth: .infinity)
         .cardStyle()
-        .onChange(of: avatarItem) { _, item in
-            guard let item else { return }
-            Task {
-                if let data = try? await item.loadTransferable(type: Data.self),
-                   let image = UIImage(data: data) {
-                    state.setAvatar(image)
-                }
-                avatarItem = nil
-            }
-        }
     }
 
     /// Gender chip — updates `settings.memberKind` (tailors break copy, Jumma).
@@ -398,7 +410,7 @@ struct SettingsView: View {
                     .strokeBorder(selected ? Theme.green : .clear, lineWidth: 1.5)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     private var hardestBinding: Binding<Prayer?> {
@@ -416,24 +428,12 @@ struct SettingsView: View {
     /// badge signals it's editable.
     private var avatarView: some View {
         ZStack(alignment: .bottomTrailing) {
-            Group {
-                if let filename = state.profile.avatarFilename,
-                   let image = PhotoStore.load(filename) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    ZStack {
-                        Circle().fill(Theme.greenSoft)
-                        Image(systemName: "person.fill")
-                            .font(.system(size: 30, weight: .semibold))
-                            .foregroundStyle(Theme.green.opacity(0.7))
-                    }
-                }
-            }
-            .frame(width: 72, height: 72)
-            .clipShape(Circle())
-            .overlay(Circle().strokeBorder(Theme.green.opacity(0.4), lineWidth: 1.5))
+            Text(state.profile.avatarEmoji ?? "😄")
+                .font(.system(size: 40))
+                .frame(width: 72, height: 72)
+                .background(Circle().fill(Theme.greenSoft))
+                .overlay(Circle().strokeBorder(pickingEmoji ? Theme.green : Theme.green.opacity(0.4),
+                                               lineWidth: pickingEmoji ? 2.5 : 1.5))
 
             Image(systemName: "pencil.circle.fill")
                 .font(.system(size: 22))
@@ -452,20 +452,34 @@ struct SettingsView: View {
 
     private var calculationCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            sectionTitle("Prayer times", symbol: "clock.fill", color: Theme.qadaBlue)
+            sectionTitle("Calculation", symbol: "clock.fill", color: Theme.qadaBlue)
 
-            HStack {
+            // One line: the system menu picker drew its selection at body
+            // size and wrapped "North America (ISNA)" onto two lines beside
+            // the label, colliding with the caption below. A Menu with our own
+            // single-line label keeps the row the height of every other row.
+            HStack(spacing: 10) {
                 Text("Method")
                     .font(Theme.sans(15, .semibold))
                     .foregroundStyle(Theme.inkDeep)
-                Spacer()
-                Picker("Method", selection: $state.settings.calcMethod) {
-                    ForEach(CalcMethod.allCases, id: \.self) { method in
-                        Text(method.displayName).tag(method)
+                Spacer(minLength: 8)
+                Menu {
+                    Picker("Method", selection: $state.settings.calcMethod) {
+                        ForEach(CalcMethod.allCases, id: \.self) { method in
+                            Text(method.displayName).tag(method)
+                        }
                     }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(state.settings.calcMethod.displayName)
+                            .font(Theme.sans(14, .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 11, weight: .bold))
+                    }
+                    .foregroundStyle(Theme.green)
                 }
-                .pickerStyle(.menu)
-                .tint(Theme.green)
             }
             Text("Method only moves Fajr and Isha — Dhuhr, Asr and Maghrib are the same for every method.")
                 .font(Theme.sans(11.5, .semibold))
@@ -478,7 +492,7 @@ struct SettingsView: View {
                 SegmentedChoice(options: [.init(AsrMadhab.shafi, "Shafi (standard)"),
                                           .init(AsrMadhab.hanafi, "Hanafi (later)")],
                                 selection: $state.settings.madhab)
-                Text("Madhab only moves Asr — Hanafi puts it about an hour later. Check \"Today's times\" below to see changes apply.")
+                Text("Madhab only moves Asr — Hanafi puts it about an hour later. Today's times above update as you switch.")
                     .font(Theme.sans(11.5, .semibold))
                     .foregroundStyle(Theme.inkMuted)
             }
@@ -489,15 +503,6 @@ struct SettingsView: View {
     }
 
     // MARK: - Location
-
-    @State private var cityQuery = ""
-    @State private var isGeocoding = false
-    @State private var cityMatches: [CityMatch] = []
-    /// nil = nothing searched yet. Distinguishing that from "searched, found
-    /// nothing" is the difference between a silent empty box and an answer.
-    @State private var citySearchedQuery: String?
-    @State private var citySearchTask: Task<Void, Never>?
-    private let citySearch: CitySearching = MapKitCitySearch()
 
     private var locationCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -527,84 +532,12 @@ struct SettingsView: View {
             // one of dozens without saying which — and a wrong fix here is
             // wrong prayer times every day, with nothing on screen to notice.
             if !state.settings.useDeviceLocation {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(Theme.inkMuted)
-                        TextField("Search for a city", text: $cityQuery)
-                            .font(Theme.sans(15, .semibold))
-                            .foregroundStyle(Theme.inkDeep)
-                            .textInputAutocapitalization(.words)
-                            .autocorrectionDisabled()
-                            .submitLabel(.search)
-                        if isGeocoding {
-                            ProgressView().scaleEffect(0.7)
-                        } else if !cityQuery.isEmpty {
-                            Button {
-                                clearCitySearch()
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 15))
-                                    .foregroundStyle(Theme.inkMuted.opacity(0.6))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Theme.bg)
-                    )
-                    .onChange(of: cityQuery) { _, newValue in
-                        scheduleCitySearch(newValue)
-                    }
-
-                    ForEach(cityMatches) { match in
-                        Button {
-                            selectCity(match)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "mappin.circle.fill")
-                                    .font(.system(size: 16))
-                                    .foregroundStyle(Theme.amber)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(match.city)
-                                        .font(Theme.sans(15, .semibold))
-                                        .foregroundStyle(Theme.inkDeep)
-                                    if !match.subtitle.isEmpty {
-                                        Text(match.subtitle)
-                                            .font(Theme.sans(12, .semibold))
-                                            .foregroundStyle(Theme.inkMuted)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(Theme.bg.opacity(0.6))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    // Only after a search has actually completed — otherwise an
-                    // empty box would read as "no such city" before anyone has
-                    // looked.
-                    if let searched = citySearchedQuery, cityMatches.isEmpty, !isGeocoding {
-                        Text("No city matched \"\(searched)\". Try a larger city nearby, or check your connection.")
-                            .font(Theme.sans(12, .semibold))
-                            .foregroundStyle(Theme.amber)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+                CitySearchField { state.chooseCity($0) }
             }
 
-            if !state.settings.savedPlaces.isEmpty {
+            // Always shown (2026-11-26): it is also where you ADD a place by
+            // hand now, so hiding it until one existed hid the way in.
+            do {
                 Divider()
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -613,7 +546,9 @@ struct SettingsView: View {
                             .foregroundStyle(Theme.inkDeep)
                         // v4.1: names, not just tags — once you have two
                         // masjids "🕌 Masjid" twice says nothing.
-                        Text(state.settings.savedPlaces
+                        Text(state.settings.savedPlaces.isEmpty
+                             ? "Home, work, your masjid"
+                             : state.settings.savedPlaces
                                 .map { "\($0.tag.emoji) \($0.displayName)" }
                                 .joined(separator: "  "))
                             .font(Theme.sans(12, .semibold))
@@ -621,14 +556,14 @@ struct SettingsView: View {
                             .lineLimit(2)
                     }
                     Spacer()
-                    Button("Manage") {
+                    Button(state.settings.savedPlaces.isEmpty ? "Add" : "Manage") {
                         showSavedPlaces = true
                     }
                     .font(Theme.sans(13, .bold))
                     .foregroundStyle(Theme.green)
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 }
-                Text("Remembered when you tag a prayer somewhere new — used to auto-suggest the tag when you post nearby.")
+                Text("Added by hand, or remembered when you tag a prayer somewhere new. Used to suggest the tag when you post nearby.")
                     .font(Theme.sans(11.5, .semibold))
                     .foregroundStyle(Theme.inkMuted)
             }
@@ -681,53 +616,6 @@ struct SettingsView: View {
         )
     }
 
-    /// Debounced as-you-type city search.
-    ///
-    /// The previous keystroke's search is cancelled rather than left to race:
-    /// two in-flight lookups can finish out of order, and the loser landing
-    /// last would repaint the list with results for a prefix the person has
-    /// already typed past.
-    private func scheduleCitySearch(_ raw: String) {
-        citySearchTask?.cancel()
-        let query = raw.trimmingCharacters(in: .whitespaces)
-        guard query.count >= 2 else {
-            cityMatches = []
-            citySearchedQuery = nil
-            isGeocoding = false
-            return
-        }
-        isGeocoding = true
-        citySearchTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            guard !Task.isCancelled else { return }
-            let results = await citySearch.search(query)
-            guard !Task.isCancelled else { return }
-            cityMatches = results
-            citySearchedQuery = query
-            isGeocoding = false
-        }
-    }
-
-    private func clearCitySearch() {
-        citySearchTask?.cancel()
-        cityQuery = ""
-        cityMatches = []
-        citySearchedQuery = nil
-        isGeocoding = false
-    }
-
-    /// Commit a CHOSEN city. Nothing reaches settings that the person did not
-    /// pick off the list.
-    private func selectCity(_ match: CityMatch) {
-        var s = state.settings
-        s.fixedLatitude = match.latitude
-        s.fixedLongitude = match.longitude
-        s.locationName = match.city
-        state.settings = s     // didSet persists + refreshes + reschedules
-        clearCitySearch()
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    }
-
     // MARK: - Notifications
 
     private var notificationsCard: some View {
@@ -754,7 +642,7 @@ struct SettingsView: View {
                     }
                     .foregroundStyle(Theme.amber)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             } else if state.settings.notificationsEnabled {
                 // v3.6: each kind is its own choice (design session). Prayer
                 // nudges stay available to disable, but defaulting them off
@@ -956,6 +844,8 @@ struct SettingsView: View {
 
             aboutRow(label: "App", value: "SalahBuddy")
             aboutRow(label: "Version", value: appVersion)
+                .contentShape(Rectangle())
+                .onTapGesture { tappedVersion() }
             aboutRow(label: "Daily XP goal", value: "\(state.settings.dailyGoal) XP")
             aboutRow(label: "Praying since", value: state.profile.joinedAt
                 .formatted(.dateTime.month(.abbreviated).day().year()))
@@ -991,11 +881,82 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.inkMuted)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
 
         }
         .padding(18)
         .frame(maxWidth: .infinity)
+        .cardStyle()
+    }
+
+    private var buildNumber: String {
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+    }
+
+    /// Seven taps on the version number unlock the Developer tools on this
+    /// phone (TestFlight); seven more lock them again.
+    private func tappedVersion() {
+        guard BuildEnv.isTestFlight || BuildEnv.isBeta else { return }
+        versionTaps += 1
+        guard versionTaps >= 7 else { return }
+        versionTaps = 0
+        developerUnlocked.toggle()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    // MARK: - Beta (TestFlight testers, 2026-11-27)
+
+    static let feedbackEmail = "haashim.ameer@gmail.com"
+
+    private var feedbackURL: URL? {
+        let subject = "SalahBuddy beta feedback (\(appVersion) build \(buildNumber))"
+        let device = "\(UIDevice.current.model), iOS \(UIDevice.current.systemVersion)"
+        let body = "What happened:\n\n\nWhat you expected:\n\n\n—\nBuild \(appVersion) (\(buildNumber)) · \(device)"
+        var c = URLComponents()
+        c.scheme = "mailto"
+        c.path = Self.feedbackEmail
+        c.queryItems = [URLQueryItem(name: "subject", value: subject),
+                        URLQueryItem(name: "body", value: body)]
+        return c.url
+    }
+
+    private var betaCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                sectionTitle("Beta", symbol: "testtube.2", color: Theme.qadaBlue)
+                Spacer()
+                Text("\(appVersion) (\(buildNumber))")
+                    .font(Theme.sans(13, .bold))
+                    .foregroundStyle(Theme.inkMuted)
+            }
+            if let notes = remoteConfig.betaNotes() {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("What's new")
+                        .font(Theme.sans(13, .heavy))
+                        .foregroundStyle(Theme.inkDeep)
+                    Text(notes)
+                        .font(Theme.sans(14, .medium))
+                        .foregroundStyle(Theme.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let feedbackURL {
+                Link(destination: feedbackURL) {
+                    Label("Send feedback", systemImage: "envelope.fill")
+                        .font(Theme.sans(16, .bold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(Capsule().fill(Theme.green))
+                }
+            }
+            Text("Found a bug on a screen? Take a screenshot, tap Share Beta Feedback, and it reaches us with your device details.")
+                .font(Theme.sans(12.5, .semibold))
+                .foregroundStyle(Theme.inkMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .cardStyle()
     }
 
@@ -1030,6 +991,18 @@ struct SettingsView: View {
     ///
     /// Absent entirely when nobody is signed in: a solo install never grew an
     /// account, and v3.9's Settings had no such card.
+    private var backupSubtitle: String {
+        guard state.settings.journeyBackup else {
+            return "Off: everything stays on this phone only."
+        }
+        switch photoBackup.status {
+        case .noAccount, .unavailable:
+            return "Prayers, progress and settings are backed up to your account. Photos stay on this phone: sign in to iCloud to back them up too."
+        default:
+            return "Prayers, progress and settings to your account; your photos to your iCloud."
+        }
+    }
+
     @ViewBuilder
     private var accountCard: some View {
         if auth.isSignedIn {
@@ -1039,10 +1012,21 @@ struct SettingsView: View {
                 Text(signedInLine)
                     .font(Theme.sans(15, .semibold))
                     .foregroundStyle(Theme.inkDeep)
-                Text("Your account is only for your circle. Every prayer you've logged, your photos, streak, XP and badges live on this phone.")
-                    .font(Theme.sans(12.5, .semibold))
-                    .foregroundStyle(Theme.inkMuted)
-                    .fixedSize(horizontal: false, vertical: true)
+                // 2026-11-27: the journey backup's switch. Off deletes the
+                // server copy and the iCloud photos; on uploads it all again.
+                Toggle(isOn: subToggle(\.journeyBackup)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Back up my journey")
+                            .font(Theme.sans(15, .semibold))
+                            .foregroundStyle(Theme.inkDeep)
+                        Text(backupSubtitle)
+                            .font(Theme.sans(12.5, .semibold))
+                            .foregroundStyle(Theme.inkMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .tint(Theme.green)
+                .task { await photoBackup.refreshStatus() }
 
                 Divider()
 
@@ -1056,7 +1040,7 @@ struct SettingsView: View {
                     .font(Theme.sans(15, .bold))
                     .foregroundStyle(Theme.green)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .disabled(auth.isWorking || isDeletingAccount)
 
                 Text("Signing out keeps your circle — sign back in on any phone and it's there.")
@@ -1076,7 +1060,7 @@ struct SettingsView: View {
                     .font(Theme.sans(15, .bold))
                     .foregroundStyle(Theme.amber)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .disabled(isDeletingAccount)
 
                 Text("Removes your profile, your circle membership and everything you've shared with your circle. What's on this phone stays.")
@@ -1167,7 +1151,7 @@ struct SettingsView: View {
                             .padding(.vertical, 8)
                             .background(Capsule().fill(Theme.amber.opacity(0.12)))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 }
                 .disabled(!timeTravelEnabled)
                 .opacity(timeTravelEnabled ? 1 : 0.4)
@@ -1205,7 +1189,7 @@ struct SettingsView: View {
                 .font(Theme.sans(15, .bold))
                 .foregroundStyle(Theme.qadaBlue)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
 
             if let demoFillReceipt {
                 HStack(spacing: 6) {
@@ -1237,7 +1221,7 @@ struct SettingsView: View {
                 .font(Theme.sans(15, .bold))
                 .foregroundStyle(Theme.amber)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
         }
         .padding(18)
         .frame(maxWidth: .infinity)
@@ -1258,7 +1242,7 @@ struct SettingsView: View {
                 .background(Capsule().fill(Theme.bg))
                 .overlay(Capsule().strokeBorder(Theme.inkMuted.opacity(0.3), lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     /// v4: a real circle pins the clock to real time (SPEC-V4 §3) —
@@ -1398,21 +1382,21 @@ struct SettingsView: View {
 /// (ResumeSheet), so a forgotten day still logs correctly.
 struct BreakAndTravelCard: View {
     @EnvironmentObject private var state: AppState
-
-    @State private var showResume = false
+    @Environment(ModalHost.self) private var modalHost
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Image(systemName: "moon.zzz.fill")
+                Image(systemName: state.canStartBreak ? "moon.zzz.fill" : "airplane")
                     .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(Theme.lilac)
-                Text("Breaks & travel")
+                    .foregroundStyle(state.canStartBreak ? Theme.lilac : Theme.qadaBlue)
+                Text(state.canStartBreak ? "Breaks & travel" : "Travel")
                     .font(Theme.sans(18, .bold))
                     .foregroundStyle(Theme.inkDeep)
                 Spacer()
             }
 
+            if state.canStartBreak {
             Toggle(isOn: breakBinding) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(state.isOnBreak ? "On a break — streak safe" : "Can't pray right now")
@@ -1433,6 +1417,7 @@ struct BreakAndTravelCard: View {
             .tint(Theme.lilac)
 
             Divider()
+            }
 
             Toggle(isOn: travelBinding) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -1449,11 +1434,6 @@ struct BreakAndTravelCard: View {
         .padding(18)
         .frame(maxWidth: .infinity)
         .cardStyle()
-        .sheet(isPresented: $showResume) {
-            ResumeSheet()
-                .environmentObject(state)
-                .presentationDetents([.medium])
-        }
     }
 
     /// On → start a break immediately (no reason picker). Off → open the
@@ -1465,9 +1445,11 @@ struct BreakAndTravelCard: View {
             set: { newValue in
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 if newValue {
-                    withAnimation(Theme.spring) { state.startBreak() }
+                    // Ask when it started (2026-11-26) — it may have been
+                    // yesterday.
+                    modalHost.present { BreakStartSheet() }
                 } else {
-                    showResume = true
+                    modalHost.present { ResumeSheet() }
                 }
             }
         )

@@ -143,10 +143,11 @@ enum BuddySimulator {
         }
     }
 
-    /// v5: a deterministic caption for a buddy's post (~40% have one).
+    /// v5: a deterministic caption for a buddy's post (~75% have one, so the demo
+    /// feed shows what captions look like).
     /// Shifted bits, so it is not correlated with `placeTag(seed:)`.
     static func caption(seed: UInt64) -> String? {
-        guard (seed >> 9) % 100 < 40 else { return nil }
+        guard (seed >> 9) % 100 < 75 else { return nil }
         return demoCaptions[Int((seed >> 17) % UInt64(demoCaptions.count))]
     }
 
@@ -161,6 +162,7 @@ enum BuddySimulator {
         "quiet corner at the library",
         "on the road again",
         "beautiful sky today",
+        "prayed in the park after work, the sunset was unreal tonight and the breeze was perfect",
     ]
 
     /// Deterministic outcome for one buddy × day × prayer. Pure function of

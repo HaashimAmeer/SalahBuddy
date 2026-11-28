@@ -66,14 +66,28 @@ enum BuildEnv {
         Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
     }
 
-    /// Whether to surface the in-app Developer tools (time travel, demo seed,
-    /// reset). On in DEBUG and in TestFlight; off in a public App Store
-    /// release — so the very same archive auto-hides them once promoted.
-    static var showsDeveloperTools: Bool {
+    /// A beta build: Xcode debug or TestFlight. Shows the Beta card
+    /// (feedback, build number, what's new).
+    static var isBeta: Bool {
         #if DEBUG
         return true
         #else
         return isTestFlight
+        #endif
+    }
+
+    /// Set by tapping the version number 7 times (2026-11-27).
+    static let developerUnlockKey = "developerToolsUnlocked"
+
+    /// Whether to surface the in-app Developer tools (time travel, demo seed,
+    /// reset). Always in DEBUG. On TestFlight only once unlocked on that phone
+    /// (2026-11-27): testers otherwise saw "Fill demo history" and "Reset all
+    /// data" one tap from their real journey. Never in an App Store release.
+    static var showsDeveloperTools: Bool {
+        #if DEBUG
+        return true
+        #else
+        return isTestFlight && UserDefaults.standard.bool(forKey: developerUnlockKey)
         #endif
     }
 }

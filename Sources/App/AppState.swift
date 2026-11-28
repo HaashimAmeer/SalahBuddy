@@ -1,4 +1,5 @@
 import Foundation
+import CoreLocation
 import SwiftUI
 // v5 §5-B: `UIApplication.applicationState` — the one thing that tells
 // `publishWidgetSnapshot` whether anybody can see the home screen it is
@@ -40,6 +41,16 @@ final class AppState: ObservableObject {
     @Published var settings: AppSettings {
         didSet {
             Store.save(settings, to: Store.settingsFile)
+            // Backup toggle (2026-11-27): off removes the server copy; on
+            // starts from scratch so the next sync uploads everything.
+            if oldValue.journeyBackup && !settings.journeyBackup {
+                Task {
+                    await JourneyBackup.shared.deleteRemote()
+                    await PhotoCloudBackup.shared.deleteAll()
+                }
+            } else {
+                scheduleBackup()
+            }
             // Only when the windows actually move. `refresh()` runs Adhan over
             // the whole day, drops the schedule cache and reconciles streaks —
             // real work, synchronous, on the main thread, and it was happening
@@ -83,6 +94,11 @@ final class AppState: ObservableObject {
     }
     @Published private(set) var todaySchedule: DaySchedule?
     @Published var celebration: LogResult?                 // set by log(); UI presents then nils it
+    /// The app-wide "Undo" toast (2026-11-26): the last tap that changed your
+    /// record, offered back for a few seconds. One at a time; a newer action
+    /// replaces it. The toast view owns the countdown, so it only starts once
+    /// the toast is actually on screen (not behind the celebration card).
+    @Published var undoOffer: UndoOffer?
     /// v4: set once per timezone crossing, cleared when the Today banner is
     /// dismissed. Deliberately NOT persisted — it is news, and news that
     /// survives a relaunch becomes nagging.
@@ -175,7 +191,32 @@ final class AppState: ObservableObject {
         // Offline-first: whatever the last sync left on disk is the circle we
         // render, before any network work has been attempted.
         circleSnapshot = CircleSnapshot.load()
-        location.onUpdate = { [weak self] in self?.refresh() }
+        location.onUpdate = { [weak self] in self?.locationDidUpdate() }
+        refresh()
+    }
+
+    /// A fix (or a place name) landed. Remember it when it moved the city,
+    /// which refreshes through `settings.didSet`; otherwise just refresh.
+    private func locationDidUpdate() {
+        if let coord = location.deviceCoordinate {
+            let recorded = settings.lastFixLatitude.flatMap { lat in
+                settings.lastFixLongitude.map { CLLocationCoordinate2D(latitude: lat, longitude: $0) }
+            }
+            let moved = LocationProvider.isSignificantMove(from: recorded, to: coord)
+            let newName = location.placeName ?? settings.lastFixName
+            if moved || newName != settings.lastFixName {
+                var s = settings
+                if moved {
+                    s.lastFixLatitude = coord.latitude
+                    s.lastFixLongitude = coord.longitude
+                }
+                // A new city's old name would be wrong until the geocoder
+                // answers, so a move clears it rather than carrying it over.
+                s.lastFixName = moved ? location.placeName : newName
+                settings = s            // didSet persists; refreshes when moved
+                if moved { return }
+            }
+        }
         refresh()
     }
 
@@ -204,19 +245,33 @@ final class AppState: ObservableObject {
 
     /// Coordinates currently in use (device fix or fixed fallback).
     var activeCoordinates: (latitude: Double, longitude: Double) {
-        if settings.useDeviceLocation, let coord = location.deviceCoordinate {
-            return (coord.latitude, coord.longitude)
-        }
-        return (settings.fixedLatitude, settings.fixedLongitude)
+        let live = location.deviceCoordinate.map { ($0.latitude, $0.longitude) }
+        return settings.scheduleCoordinates(liveFix: live)
     }
 
-    /// True when the schedule is using the device's real location.
+    /// Use a city the person picked instead of the device's location. The one
+    /// write for both Settings and onboarding: coordinates, name, and the
+    /// switch away from the device, so the pick cannot be overridden by the
+    /// next fix.
+    func chooseCity(_ match: CityMatch) {
+        var s = settings
+        s.fixedLatitude = match.latitude
+        s.fixedLongitude = match.longitude
+        s.locationName = match.city
+        s.useDeviceLocation = false
+        settings = s
+    }
+
+    /// True when the schedule is using the device's location (live or the last
+    /// one recorded).
     var isUsingDeviceLocation: Bool {
-        settings.useDeviceLocation && location.deviceCoordinate != nil
+        settings.followsDevice(hasLiveFix: location.deviceCoordinate != nil)
     }
 
     var activeLocationName: String {
-        isUsingDeviceLocation ? (location.placeName ?? "Current location") : settings.locationName
+        isUsingDeviceLocation
+            ? (location.placeName ?? settings.lastFixName ?? "Current location")
+            : settings.locationName
     }
 
     // MARK: - Status
@@ -464,6 +519,7 @@ final class AppState: ObservableObject {
         let countsJamaat = inWindow && jamaat
         let countsPlace: PlaceTag? = inWindow ? placeTag : nil
         if let tag = countsPlace { rememberPlaceIfNeeded(tag) }
+        let spot = countsPlace.flatMap { coordinate(for: $0, name: placeName) }
         // v3.8: jamaat is a floor (counts as on-time), not an additive bonus.
         let xp = GameEngine.prayerXP(tier: tier, jamaat: countsJamaat)
         return PrayerLog(id: UUID(), prayer: prayer, dayKey: dayKey,
@@ -474,7 +530,32 @@ final class AppState: ObservableObject {
                          utcOffset: AppClock.utcOffsetSeconds,
                          // v5: a caption belongs to a photo, so it goes where
                          // the photo goes — a lapse into qada drops both.
-                         caption: inWindow ? PrayerLog.normalizedCaption(caption) : nil)
+                         caption: inWindow ? PrayerLog.normalizedCaption(caption) : nil,
+                         latitude: spot?.latitude, longitude: spot?.longitude)
+    }
+
+    /// Where a tagged prayer was: the saved place it names (by name, else the
+    /// nearest of that kind), else the device's position now. Nil when neither
+    /// is known — the prayer is still logged, it just has no pin.
+    func coordinate(for tag: PlaceTag, name: String?) -> (latitude: Double, longitude: Double)? {
+        let saved = SavedPlace.all(tag, in: settings.savedPlaces)
+        let here = location.deviceCoordinate
+        if let name, let match = saved.first(where: { $0.displayName == name || $0.name == name }) {
+            return (match.latitude, match.longitude)
+        }
+        if let here {
+            // On the go is wherever you are; a saved kind only counts if you
+            // are actually near one.
+            if tag != .onTheGo, let near = saved.min(by: {
+                $0.distanceMeters(latitude: here.latitude, longitude: here.longitude)
+                    < $1.distanceMeters(latitude: here.latitude, longitude: here.longitude)
+            }), near.distanceMeters(latitude: here.latitude, longitude: here.longitude) < 2_000 {
+                return (near.latitude, near.longitude)
+            }
+            return (here.latitude, here.longitude)
+        }
+        if let only = saved.first, saved.count == 1 { return (only.latitude, only.longitude) }
+        return nil
     }
 
     private struct PreLogSnapshot {
@@ -537,6 +618,12 @@ final class AppState: ObservableObject {
                                 xpEarned: addedXP, bonusXP: bonusXP,
                                 newBadgeIDs: newBadgeIDs, leveledUp: leveledUp,
                                 perfectDay: perfectDay, streakExtended: streakExtended)
+        let ids = added.map(\.id)
+        let names = added.map(\.prayer.displayName).joined(separator: " and ")
+        let verb = celebrationTier == .qada ? "Made up" : "Posted"
+        offerUndo("\(verb) \(names), +\(addedXP + bonusXP) XP") { [weak self] in
+            for id in ids { self?.undoLog(id: id) }
+        }
     }
 
     /// Make-up path: tap-only, no photo, qada XP (5). Only effective once the
@@ -654,7 +741,7 @@ final class AppState: ObservableObject {
               // offset in hand is the EDIT's, not the day's.
               !hasAnyLog(prayer: prayer, dayKey: dayKey),
               !isExcused(prayer: prayer, dayKey: dayKey) else { return }
-        let xp = GameEngine.lateEditXP(dayKey: dayKey, todayKey: todayKey)
+        let xp = GameEngine.lateEditXP(dayKey: dayKey, todayKey: todayKey, prayer: prayer)
         // The offset of the EDIT, not of the day being edited — that day's
         // zone is unknowable after the fact, and guessing it would be worse
         // than leaving the record honest about when the claim was made.
@@ -669,11 +756,15 @@ final class AppState: ObservableObject {
         // `logged_at` (which is now). No push: see `mirrorLogged`.
         mirrorLogged([entry], travelCombined: false, announce: false)
         objectWillChange.send()
+        offerUndo(xp > 0 ? "Made up \(prayer.displayName), +\(xp) XP"
+                         : "Marked \(prayer.displayName) as made up") { [weak self] in
+            self?.undoLog(id: entry.id)
+        }
     }
 
-    /// XP a retroactive make-up of `dayKey` would earn right now.
-    func lateEditXP(forDayKey dayKey: String) -> Int {
-        GameEngine.lateEditXP(dayKey: dayKey, todayKey: todayKey)
+    /// XP a retroactive make-up of `prayer` on `dayKey` would earn right now.
+    func lateEditXP(forDayKey dayKey: String, prayer: Prayer) -> Int {
+        GameEngine.lateEditXP(dayKey: dayKey, todayKey: todayKey, prayer: prayer)
     }
 
     /// v5: "I prayed it in its time and forgot to log it." The sibling of
@@ -694,6 +785,74 @@ final class AppState: ObservableObject {
         persist()
         mirrorLogged([entry], travelCombined: false, announce: false)
         objectWillChange.send()
+        offerUndo("Marked \(prayer.displayName) as prayed") { [weak self] in
+            self?.undoLog(id: entry.id)
+        }
+    }
+
+    // MARK: - What got in the way (private)
+
+    /// Record (or clear, with nil) why a made-up prayer was missed. Local only.
+    func setMissReason(_ reason: MissReason?, forLog id: UUID) {
+        profile.missReasons[id.uuidString] = reason
+        if reason != .other { profile.missNotes[id.uuidString] = nil }
+        persistProfile()
+    }
+
+    func setMissNote(_ note: String, forLog id: UUID) {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        profile.missNotes[id.uuidString] = trimmed.isEmpty ? nil : String(trimmed.prefix(140))
+        persistProfile()
+    }
+
+    func missNote(forLog id: UUID) -> String? {
+        profile.missNotes[id.uuidString]
+    }
+
+    func missReason(forLog id: UUID) -> MissReason? {
+        profile.missReasons[id.uuidString]
+    }
+
+    /// The most common reason per prayer over the last 30 days, for prayers
+    /// with at least two notes — a pattern, not a single bad morning.
+    func missPatterns(days: Int = 30) -> [(prayer: Prayer, reason: MissReason, count: Int)] {
+        let cutoff = AppClock.now.addingTimeInterval(-Double(days) * 86_400)
+        var tally: [Prayer: [MissReason: Int]] = [:]
+        for log in logs where log.loggedAt >= cutoff {
+            guard let reason = profile.missReasons[log.id.uuidString] else { continue }
+            tally[log.prayer, default: [:]][reason, default: 0] += 1
+        }
+        return Prayer.allCases.compactMap { prayer in
+            guard let counts = tally[prayer],
+                  let top = counts.max(by: { $0.value < $1.value }),
+                  counts.values.reduce(0, +) >= 2 else { return nil }
+            return (prayer, top.key, top.value)
+        }
+    }
+
+    /// Change what a post SAYS — its caption and where it was prayed — after
+    /// posting (2026-11-26). Scoring is untouched: tier, time and jamaat stay
+    /// as logged, so nothing here can move XP. In a real circle the edited
+    /// row is upserted again, photo re-queued under the same object name
+    /// (an idempotent re-upload), exactly as the original post went out.
+    func editPost(id: UUID, caption: String?, placeTag: PlaceTag?, placeName: String?) {
+        guard let i = logs.firstIndex(where: { $0.id == id }) else { return }
+        var log = logs[i]
+        log.caption = PrayerLog.normalizedCaption(caption)
+        if log.placeTag != placeTag || log.placeName != placeName {
+            // A new place moves the pin (the device's position now is only a
+            // fallback, and a poor one for a post made hours ago).
+            let spot = placeTag.flatMap { coordinate(for: $0, name: placeName) }
+            log.latitude = spot?.latitude
+            log.longitude = spot?.longitude
+        }
+        log.placeTag = placeTag
+        log.placeName = placeTag == nil ? nil : placeName
+        logs[i] = log
+        persist()
+        if mirrorsToCircle, let sync = circleSync {
+            sync.postLogged(log, photoFilename: log.photoFilename, announce: false)
+        }
     }
 
     func undoLog(_ prayer: Prayer) {
@@ -716,9 +875,27 @@ final class AppState: ObservableObject {
             currentOffset: AppClock.utcOffsetSeconds,
             preferredDayKey: dayKey, in: logs)
         else { return }
+        removeLog(at: index)
+    }
+
+    /// Take back one specific log — the Undo toast and the made-up card's
+    /// menu, which know exactly which entry they mean (a past-day make-up is
+    /// not on the window `undoLog(_ prayer:)` resolves).
+    func undoLog(id: UUID) {
+        guard let index = logs.firstIndex(where: { $0.id == id }) else { return }
+        // A past-day make-up goes through the same arithmetic: it never
+        // completed a counted streak day or a perfect day, so
+        // `profileAfterUndo` takes back exactly its own XP.
+        removeLog(at: index)
+    }
+
+    private func removeLog(at index: Int) {
         let removed = logs[index]
+        if undoOffer != nil { undoOffer = nil }
 
         logs.remove(at: index)
+        profile.missReasons[removed.id.uuidString] = nil
+        profile.missNotes[removed.id.uuidString] = nil
 
         // Undo removes the photo file too — the grid returns to its CTA state.
         // v3.3: a combined (travel) pair shares one photo, so only delete the
@@ -810,10 +987,60 @@ final class AppState: ObservableObject {
     /// v3.6 partial-day rule (design session): the excuse covers prayers from
     /// the CURRENT time block onward. Anything already logged today keeps
     /// counting, and an earlier missed prayer is NOT retroactively excused.
-    func startBreak(reason: String? = nil) {
+    func startBreak(reason: String? = nil, from start: BreakStart? = nil) {
         guard !isOnBreak else { return }
+        let before = profile
+        let excusedBefore = profile.excusedDayKeys
+        defer {
+            let newlyExcused = profile.excusedDayKeys.subtracting(excusedBefore)
+            offerUndo("Break started") { [weak self] in
+                guard let self, self.isOnBreak else { return }
+                // Everything the break touched — the excuse, and any streak
+                // it gave back — returns to how it was.
+                var p = self.profile
+                p.breakReason = before.breakReason
+                p.excusedModeSince = before.excusedModeSince
+                p.excusedDayKeys = before.excusedDayKeys
+                p.partialExcuseStart = before.partialExcuseStart
+                p.partialExcuseEnd = before.partialExcuseEnd
+                p.streak = before.streak
+                p.longestStreak = before.longestStreak
+                p.streakFreezes = before.streakFreezes
+                p.streakBreaks = before.streakBreaks
+                self.profile = p
+                self.persistProfile()
+                for day in newlyExcused.sorted() { self.mirrorExcused(dayKey: day, on: false) }
+                NotificationManager.shared.cancelBreakReminder()
+                NotificationManager.shared.reschedule()
+                self.objectWillChange.send()
+            }
+        }
         profile.breakReason = reason
-        if let startPrayer = breakStartPrayer() {
+
+        if let start, start.dayKey < todayKey {
+            // 2026-11-26: started RETROACTIVELY — "it began yesterday at
+            // Asr". Every day from then through today is excused (the first
+            // one from that prayer on), and whatever those days did to the
+            // streak when they were counted as misses is given back.
+            var days: [String] = []
+            var d = AppClock.date(fromDayKey: start.dayKey) ?? AppClock.now
+            let cal = Calendar.current
+            while AppClock.dayKey(for: d) <= todayKey, days.count <= GameEngine.breakBackdateDays + 1 {
+                days.append(AppClock.dayKey(for: d))
+                guard let next = cal.date(byAdding: .day, value: 1, to: d) else { break }
+                d = next
+            }
+            profile.excusedModeSince = start.dayKey
+            for day in days {
+                profile.excusedDayKeys.insert(day)
+                profile.partialExcuseEnd[day] = nil
+            }
+            if start.prayer != Prayer.allCases.first {
+                profile.partialExcuseStart[start.dayKey] = start.prayer
+            }
+            profile = GameEngine.undoStreakBreaks(on: profile, dayKeys: Set(days))
+        } else if let startPrayer = start?.prayer ?? breakStartPrayer() {
+            // Today — from now, or from an earlier prayer today you name.
             profile.excusedModeSince = todayKey
             profile.excusedDayKeys.insert(todayKey)
             if startPrayer != Prayer.allCases.first {
@@ -826,17 +1053,39 @@ final class AppState: ObservableObject {
                 for: AppClock.now.addingTimeInterval(24 * 3600))
         }
         persistProfile()
-        // v4 §3: the circle sees "resting", never why. This asks the DAY
+        // v4 §3: the circle sees "resting", never why. This asks each DAY
         // whether it ended up excused rather than asking the break — a break
         // that starts after the last window closes excuses nothing today, and
         // sending a flag for it would show a rest day that isn't one.
-        if profile.excusedDayKeys.contains(todayKey) {
-            mirrorExcused(dayKey: todayKey, on: true)
+        for day in profile.excusedDayKeys.subtracting(excusedBefore).sorted() {
+            mirrorExcused(dayKey: day, on: true)
         }
         NotificationManager.shared.scheduleBreakReminder(daysFromNow: reason == "period" ? 7 : 5,
                                                          reason: reason)
+        NotificationManager.shared.reschedule()
         objectWillChange.send()
     }
+
+    /// Where a break began: a schedule day and the first prayer it covers.
+    struct BreakStart: Equatable {
+        let dayKey: String
+        let prayer: Prayer
+    }
+
+    /// The days a break may be started from, today first.
+    var breakStartDays: [String] {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: AppClock.now)
+        return (0...GameEngine.breakBackdateDays).compactMap { back in
+            cal.date(byAdding: .day, value: -back, to: today).map { AppClock.dayKey(for: $0) }
+        }
+    }
+
+    /// Breaks are for sisters, and for "prefer not to say" (2026-11-26): a
+    /// brother's prayers are never waived — illness means praying seated,
+    /// travel means shortening — so the switch would only be a streak shield.
+    /// Someone already on a break always sees it, so they can resume.
+    var canStartBreak: Bool { !isBrother || isOnBreak }
 
     /// First prayer of today the break should waive: the earliest unlogged
     /// prayer whose window is still open or ahead. nil → nothing left today.
@@ -939,13 +1188,131 @@ final class AppState: ObservableObject {
     var isRecoveryCapped: Bool { recoveryXPRemaining == 0 }
     var deedsDoneToday: Set<String> { Set(profile.deedsByDay[todayKey] ?? []) }
 
+    // MARK: Adhkar & dhikr stats (2026-11-26)
+
+    /// Morning until Asr comes in, evening after.
+    var currentAdhkarSet: AdhkarSet {
+        guard let asr = todaySchedule?.window(for: .asr)?.start else { return .morning }
+        return AppClock.now < asr ? .morning : .evening
+    }
+
+    func adhkarCount(_ id: String) -> Int { profile.adhkarByDay[todayKey]?[id] ?? 0 }
+
+    /// One recitation counted. Stops at the item's target; no XP (adhkar are
+    /// tracked, not scored).
+    func tapAdhkar(_ item: Dhikr) {
+        // The count is a GOAL, not a cap (2026-11-26): reaching it marks the
+        // dhikr done, and you can keep going past it.
+        let now = adhkarCount(item.id)
+        profile.adhkarByDay[todayKey, default: [:]][item.id] = now + 1
+        persistProfile()
+    }
+
+    func resetAdhkar(_ item: Dhikr) {
+        profile.adhkarByDay[todayKey]?[item.id] = nil
+        persistProfile()
+    }
+
+    /// Tasbih taps over the last 7 days, today included.
+    var dhikrThisWeek: Int {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: AppClock.now)
+        return (0..<7).reduce(0) { sum, back in
+            guard let d = cal.date(byAdding: .day, value: -back, to: today) else { return sum }
+            return sum + (profile.dhikrByDay[AppClock.dayKey(for: d)] ?? 0)
+        }
+    }
+
+    /// Consecutive days with any dhikr, ending today (or yesterday, so a
+    /// streak isn't shown as broken before today's first tap).
+    var dhikrStreak: Int {
+        let cal = Calendar.current
+        var day = cal.startOfDay(for: AppClock.now)
+        if (profile.dhikrByDay[AppClock.dayKey(for: day)] ?? 0) == 0 {
+            guard let y = cal.date(byAdding: .day, value: -1, to: day) else { return 0 }
+            day = y
+        }
+        var streak = 0
+        while (profile.dhikrByDay[AppClock.dayKey(for: day)] ?? 0) > 0 {
+            streak += 1
+            guard let prev = cal.date(byAdding: .day, value: -1, to: day) else { break }
+            day = prev
+        }
+        return streak
+    }
+
     /// Tasbih tap: ALWAYS counts (unlimited, never blocked). XP accrues only up
     /// to today's cap — past it the act continues, just without points.
     func tapTasbih() {
+        let xpBefore = profile.totalXP
         profile.dhikrByDay[todayKey, default: 0] += 1
         awardRecoveryXP(GameEngine.dhikrXP)
         persistProfile()
         mirrorRecoveryWeek()
+        // One toast for a run of taps: each tap folds into it and restarts
+        // its countdown, and Undo takes back the whole run.
+        tasbihRun = (undoOffer?.kind == .tasbih ? tasbihRun : (0, 0))
+        tasbihRun = (tasbihRun.taps + 1, tasbihRun.xp + profile.totalXP - xpBefore)
+        let run = tasbihRun
+        offerUndo(run.xp > 0 ? "Tasbih +\(run.taps), +\(run.xp) XP" : "Tasbih +\(run.taps)",
+                  kind: .tasbih) { [weak self] in
+            self?.untapTasbih(run.taps)
+        }
+    }
+
+    private var tasbihRun: (taps: Int, xp: Int) = (0, 0)
+
+    /// Take back `count` tasbih taps from today, settling the XP by the same
+    /// rule `uncompleteDeed` uses (a tap past the cap earned nothing, so it
+    /// refunds nothing).
+    func untapTasbih(_ count: Int) {
+        let now = dhikrToday
+        guard now > 0 else { return }
+        let left = max(0, now - count)
+        profile.dhikrByDay[todayKey] = left == 0 ? nil : left
+        let rawRemaining = left * GameEngine.dhikrXP
+            + deedsDoneToday.count * GameEngine.deedXP
+        let earned = recoveryXPToday
+        let settled = GameEngine.recoveryEarnedAfterUndo(earnedToday: earned,
+                                                         remainingRawTotal: rawRemaining)
+        let refund = earned - settled
+        if refund > 0 {
+            profile.totalXP = max(0, profile.totalXP - refund)
+            profile.recoveryXPByDay[todayKey] = settled == 0 ? nil : settled
+        }
+        tasbihRun = (0, 0)
+        persistProfile()
+        mirrorRecoveryWeek()
+    }
+
+    // MARK: - Undo toast
+
+    struct UndoOffer: Identifiable {
+        enum Kind { case log, tasbih, other }
+        let id = UUID()
+        let message: String
+        let kind: Kind
+        let action: () -> Void
+    }
+
+    func offerUndo(_ message: String, kind: UndoOffer.Kind = .other,
+                   action: @escaping () -> Void) {
+        undoOffer = UndoOffer(message: message, kind: kind, action: action)
+    }
+
+    /// The toast's button.
+    func takeUndo() {
+        guard let offer = undoOffer else { return }
+        undoOffer = nil
+        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        offer.action()
+    }
+
+    /// The toast timed out (or was swiped away) — only if it is still the
+    /// same offer, so a newer one is never cleared by an older timer.
+    func dismissUndo(_ id: UUID) {
+        if undoOffer?.id == id { undoOffer = nil }
+        if undoOffer == nil { tasbihRun = (0, 0) }
     }
 
     /// Complete a good-deed prompt for today: once per deed per day, +deedXP
@@ -1014,7 +1381,7 @@ final class AppState: ObservableObject {
     var circleSource: any CircleDataSource {
         switch settings.circleMode {
         case .demo:
-            return SimulatedCircleDataSource(buddies: activeBuddies)
+            return SimulatedCircleDataSource(buddies: activeBuddies, anchor: activeCoordinates)
         case .real:
             // Answered entirely from the local mirror, so a real circle draws
             // the same offline as it did on the last sync. A mirror that is
@@ -1030,6 +1397,7 @@ final class AppState: ObservableObject {
     /// never changes within a session, so a `.real` circle draws whatever the
     /// last sync left on disk. That is the seam being in place, not wired.
     func applyCircleSnapshot(_ snapshot: CircleSnapshot) {
+        noticeNewMember(old: circleSnapshot, new: snapshot)
         circleSnapshot = snapshot
         // v5 §3: a pull that brought in a friend's post is exactly the change
         // the home screen exists to show. The file is rewritten here; the
@@ -1138,9 +1506,26 @@ final class AppState: ObservableObject {
         objectWillChange.send()
     }
 
+    /// A real circle's newcomer, for the "Say salam" pop-up (2026-11-27).
+    /// Session-only: a join this phone only learns about days later is not
+    /// "just joined".
+    @Published var pendingNewRealMember: CircleMember?
+
+    private func noticeNewMember(old: CircleSnapshot, new: CircleSnapshot) {
+        guard let circle = new.circle, old.circle?.id == circle.id, !old.members.isEmpty else { return }
+        let before = Set(old.members.map(\.userID))
+        let joined = new.members.filter { !before.contains($0.userID) && $0.userID != new.me }
+        guard let first = joined.first,
+              first.joinedAt.map({ AppClock.now.timeIntervalSince($0) < 48 * 3600 }) ?? true,
+              let profile = new.profiles.first(where: { $0.id == first.userID }) else { return }
+        pendingNewRealMember = CircleMember(id: first.userID.uuidString, name: profile.name,
+                                            emoji: profile.avatarEmoji ?? "🎉", isYou: false)
+    }
+
     /// Dismiss the "X just joined" celebration (optionally after the welcome
     /// XP gift — that goes to THEM, so locally it's just the warm fuzzies).
     func clearPendingNewMember() {
+        pendingNewRealMember = nil
         guard profile.pendingNewMemberName != nil else { return }
         profile.pendingNewMemberName = nil
         persistProfile()
@@ -1187,6 +1572,34 @@ final class AppState: ObservableObject {
     /// Demo mode stays entirely offline: the `member:` overload parses the
     /// member id as a uuid, and a simulated buddy's name (or "you") isn't one,
     /// so it never reaches the network.
+    // MARK: Nudge undo grace (2026-11-26)
+
+    /// Nudges tapped but not yet sent — a 4-second window to take a mis-tap
+    /// back. Nothing leaves the phone until it closes.
+    @Published private(set) var pendingNudgeKeys: Set<String> = []
+    private var pendingNudgeTasks: [String: Task<Void, Never>] = [:]
+    static let nudgeGraceSeconds: Double = 4
+
+    func queueNudge(to member: CircleMember, prayer: Prayer, dayKey: String) {
+        let key = nudgeKey(member: member, prayer: prayer, dayKey: dayKey)
+        guard !nudgesSent.contains(key), !pendingNudgeKeys.contains(key) else { return }
+        pendingNudgeKeys.insert(key)
+        pendingNudgeTasks[key] = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.nudgeGraceSeconds * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.pendingNudgeKeys.contains(key) else { return }
+            self.pendingNudgeKeys.remove(key)
+            self.pendingNudgeTasks[key] = nil
+            self.sendNudge(to: member, prayer: prayer, dayKey: dayKey)
+        }
+    }
+
+    func undoNudge(member: CircleMember, prayer: Prayer, dayKey: String) {
+        let key = nudgeKey(member: member, prayer: prayer, dayKey: dayKey)
+        pendingNudgeTasks[key]?.cancel()
+        pendingNudgeTasks[key] = nil
+        pendingNudgeKeys.remove(key)
+    }
+
     func sendNudge(to member: CircleMember, prayer: Prayer, dayKey: String) {
         nudgesSent.insert(nudgeKey(member: member, prayer: prayer, dayKey: dayKey))
         // v5 §3: `waiting[].nudgedThisWindow` is what P4's widget button reads
@@ -1218,11 +1631,37 @@ final class AppState: ObservableObject {
     /// bounced into the app to sign in should be looking at the grid, deciding,
     /// rather than discovering a push went out while they were being redirected.
     @Published var pendingWidgetNudge: WidgetNudgeTarget?
+    /// An invite link's code (`salahbuddy://join?code=ABC234`), waiting for
+    /// the join screen — onboarding's circle step or the Circle tab.
+    @Published var pendingJoinCode: String?
+
+    /// The invite link for a circle code — what the share sheet sends.
+    static func inviteLink(code: String) -> String { "salahbuddy://join?code=\(code)" }
+
+    /// The code in an invite link, or nil if the URL is not one.
+    static func joinCode(from url: URL) -> String? {
+        guard url.scheme == "salahbuddy", url.host == "join",
+              let code = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "code" })?.value?
+                .trimmingCharacters(in: .whitespaces).uppercased(),
+              code.count == 6 else { return nil }
+        return code
+    }
 
     /// True when the URL was ours. `SalahBuddyApp` hands anything else to
     /// `AuthService` — Google's OAuth callback comes through the same door.
     @discardableResult
     func handleDeepLink(_ url: URL) -> Bool {
+        if let code = Self.joinCode(from: url) {
+            pendingJoinCode = code
+            return true
+        }
+        if SharedBackend.isTodayDeepLink(url) {
+            // Same landing as an unauthenticated nudge: the Today tab. A target
+            // with no fields is exactly "just take me to Today".
+            pendingWidgetNudge = WidgetNudgeTarget(memberID: nil, prayer: nil, dayKey: nil)
+            return true
+        }
         guard let target = SharedBackend.nudgeDeepLinkTarget(url) else { return false }
         pendingWidgetNudge = WidgetNudgeTarget(
             memberID: target.memberID,
@@ -1240,9 +1679,45 @@ final class AppState: ObservableObject {
         circleSource.members + [youMember]
     }
 
+    /// Your own photo posts on one day, in prayer order, shaped like the
+    /// circle feed's entries — so a past day in Journey can use the same
+    /// story card as Today (2026-11-26).
+    func myPhotoPosts(dayKey: String) -> [(prayer: Prayer, entry: GridEntry)] {
+        logs.filter { $0.dayKey == dayKey && $0.photoFilename != nil && $0.tier.isInWindow }
+            .sorted {
+                let a = Prayer.allCases.firstIndex(of: $0.prayer) ?? 0
+                let b = Prayer.allCases.firstIndex(of: $1.prayer) ?? 0
+                return a != b ? a < b : $0.loggedAt < $1.loggedAt
+            }
+            .compactMap { log in
+                guard let file = log.photoFilename else { return nil }
+                return (log.prayer, GridEntry(id: log.id.uuidString, member: youMember,
+                                              state: .posted(.photo(filename: file), tier: log.tier,
+                                                             at: log.loggedAt),
+                                              placeLabel: Self.placeLabel(for: log),
+                                              caption: log.caption))
+            }
+    }
+
+    /// Your photo posts for a set of photo filenames, in the order given — a
+    /// week's highlights or your starred photos, for the story viewer.
+    func myPhotoPosts(filenames: [String]) -> [(prayer: Prayer, entry: GridEntry)] {
+        let byFile = Dictionary(logs.compactMap { log in log.photoFilename.map { ($0, log) } },
+                                uniquingKeysWith: { a, _ in a })
+        return filenames.compactMap { file in
+            guard let log = byFile[file] else { return nil }
+            return (log.prayer, GridEntry(id: log.id.uuidString, member: youMember,
+                                          state: .posted(.photo(filename: file), tier: log.tier,
+                                                         at: log.loggedAt),
+                                          placeLabel: Self.placeLabel(for: log),
+                                          caption: log.caption))
+        }
+    }
+
     private var youMember: CircleMember {
         CircleMember(id: "you", name: profile.name.isEmpty ? "You" : profile.name,
-                     emoji: "😄", isYou: true, avatarFilename: profile.avatarFilename)
+                     emoji: profile.avatarEmoji ?? "😄", isYou: true,
+                     avatarFilename: nil)   // the emoji is the avatar (2026-11-27)
     }
 
     /// The id every square in a photo grid carries.
@@ -1292,16 +1767,23 @@ final class AppState: ObservableObject {
                 return source.caption(forMember: member.id, prayer: prayer,
                                       dayKey: dayKey, asOf: now)
             }()
+            let spot = source.spot(forMember: member.id, prayer: prayer,
+                                   dayKey: dayKey, window: window, asOf: now)
             entries.append(GridEntry(id: entryID,
                                      member: member, state: result.state,
-                                     placeLabel: result.placeLabel, caption: caption))
+                                     placeLabel: result.placeLabel, caption: caption,
+                                     latitude: spot?.latitude, longitude: spot?.longitude))
         }
 
         let myState: GridEntryState
         var myPlaceLabel: String? = nil
         var myCaption: String? = nil
+        var mySpot: (lat: Double, lng: Double)? = nil
         if let myLog = cellLog(prayer: prayer, dayKey: dayKey) {
             if myLog.tier.isInWindow {
+                // The same rounded, masjid/on-the-go-only spot your circle
+                // gets — so your pin on the Circle map matches theirs.
+                mySpot = RemotePost.sharedCoordinate(of: myLog)
                 let content: PostContent = myLog.photoFilename.map { .photo(filename: $0) }
                     ?? .illustration(seed: BuddySimulator.seed(name: "you", dayKey: dayKey, prayer: prayer))
                 myState = .posted(content, tier: myLog.tier, at: myLog.loggedAt)
@@ -1320,7 +1802,8 @@ final class AppState: ObservableObject {
         let myEntryID: String = AppState.gridEntryID(memberID: "you", dayKey: dayKey, prayer: prayer)
         entries.append(GridEntry(id: myEntryID,
                                  member: youMember, state: myState, placeLabel: myPlaceLabel,
-                                 caption: myCaption))
+                                 caption: myCaption,
+                                 latitude: mySpot?.lat, longitude: mySpot?.lng))
         return entries
     }
 
@@ -1389,6 +1872,47 @@ final class AppState: ObservableObject {
     func setPlaceRadius(id: UUID, meters: Double) {
         guard let i = settings.savedPlaces.firstIndex(where: { $0.id == id }) else { return }
         settings.savedPlaces[i].radiusMeters = max(50, min(5_000, meters))
+    }
+
+    /// Save a place the person named and located by hand (address search or
+    /// "where I am now") — the manual twin of `rememberPlaceIfNeeded`.
+    @discardableResult
+    func addPlace(tag: PlaceTag, name: String, latitude: Double, longitude: Double) -> SavedPlace {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName: String? = trimmed.isEmpty ? nil : trimmed
+        // Same kind and name as one you already have: that place moves here
+        // rather than a twin appearing beside it (2026-11-27).
+        if let finalName,
+           let i = settings.savedPlaces.firstIndex(where: { $0.isSamePlace(tag: tag, name: finalName) }) {
+            settings.savedPlaces[i].latitude = latitude
+            settings.savedPlaces[i].longitude = longitude
+            settings.savedPlaces[i].savedAt = AppClock.now
+            return settings.savedPlaces[i]
+        }
+        let place = SavedPlace(tag: tag, name: finalName,
+                               latitude: latitude, longitude: longitude,
+                               savedAt: AppClock.now)
+        settings.savedPlaces.append(place)
+        return place
+    }
+
+    /// Edit a saved place in one go — kind, name and spot (2026-11-27, from a
+    /// long-press on its chip). Renaming onto another place's name merges
+    /// the two, by the same rule `addPlace` follows.
+    @discardableResult
+    func updatePlace(id: UUID, tag: PlaceTag, name: String,
+                     latitude: Double, longitude: Double) -> SavedPlace? {
+        guard let i = settings.savedPlaces.firstIndex(where: { $0.id == id }) else { return nil }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var places = settings.savedPlaces
+        places[i].tag = tag
+        places[i].name = trimmed.isEmpty ? nil : trimmed
+        places[i].latitude = latitude
+        places[i].longitude = longitude
+        places[i].savedAt = AppClock.now
+        let edited = places[i]
+        settings.savedPlaces = SavedPlace.deduplicated(places)
+        return edited
     }
 
     func forgetPlace(id: UUID) {
@@ -1511,6 +2035,10 @@ final class AppState: ObservableObject {
         }
         if isExcused(prayer: prayer, dayKey: dayKey) { return .excused }
         guard let window else { return .future }
+        // Before this install existed is not a miss — the same line
+        // `status(of:)` and the other members' rows already draw. Drawn as an
+        // empty square rather than a zero.
+        if window.end <= profile.joinedAt { return .future }
         return now >= window.end ? .missed : .future
     }
 
@@ -2186,11 +2714,57 @@ final class AppState: ObservableObject {
         Store.save(profile, to: Store.profileFile)
         Store.save(logs, to: Store.logsFile)
         publishWidgetSnapshot()
+        scheduleBackup()
     }
 
     private func persistProfile() {
         Store.save(profile, to: Store.profileFile)
         publishWidgetSnapshot()
+        scheduleBackup()
+    }
+
+    // MARK: - Journey backup (2026-11-27)
+
+    /// Every local change ends here; `JourneyBackup` coalesces and uploads
+    /// only what changed, and does nothing signed out or with the toggle off.
+    func scheduleBackup() {
+        JourneyBackup.shared.schedule(profile: profile, settings: settings, logs: logs)
+        // Your own photos → your iCloud, on the same toggle. Signed in only:
+        // a solo, signed-out phone never touches CloudKit at all.
+        guard settings.journeyBackup, CircleService.sessionUserID() != nil else { return }
+        let names = logs.compactMap(\.photoFilename)
+        photoBackupTask?.cancel()
+        photoBackupTask = Task {
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            await PhotoCloudBackup.shared.backUp(filenames: names)
+        }
+    }
+
+    private var photoBackupTask: Task<Void, Never>?
+
+    /// Bring a downloaded backup onto this phone (welcome back), merged with
+    /// whatever is already here. Returns how many prayers came back.
+    @discardableResult
+    func applyRestore(_ remote: JourneyBackup.Restored) -> Int {
+        let local = JourneyBackup.Restored(profile: profile, settings: settings, logs: logs)
+        let merged = JourneyBackup.merge(local: local, remote: remote)
+        logs = merged.logs
+        profile = merged.profile
+        settings = merged.settings          // didSet persists + refreshes
+        Store.save(profile, to: Store.profileFile)
+        Store.save(logs, to: Store.logsFile)
+        JourneyBackup.shared.adopt(remote, profile: profile, settings: settings, logs: logs)
+        refresh()
+        publishWidgetSnapshot()
+        scheduleBackup()                    // anything local the backup lacked
+        let photos = logs.compactMap(\.photoFilename)
+        Task {
+            if await PhotoCloudBackup.shared.restoreMissing(filenames: photos) > 0 {
+                objectWillChange.send()     // redraw with the photos back
+            }
+        }
+        return remote.logs.count
     }
 
     // MARK: - The home screen (v5 §3)
@@ -2490,7 +3064,21 @@ final class AppState: ObservableObject {
     func setName(_ name: String) {
         profile.name = name
         persistProfile()
+        onIdentityChanged?()
     }
+
+    /// 2026-11-27: the emoji your circle sees. Synced straight away.
+    func setAvatarEmoji(_ emoji: String?) {
+        guard profile.avatarEmoji != emoji else { return }
+        profile.avatarEmoji = emoji
+        persistProfile()
+        objectWillChange.send()
+        onIdentityChanged?()
+    }
+
+    /// Set by the launch sequence: pushes a changed name or emoji to the
+    /// account's `profiles` row without waiting for the next foreground.
+    var onIdentityChanged: (() -> Void)?
 
     /// v3.9: onboarding marks a brand-new account as starting solo — its circle
     /// begins empty and grows one invite at a time. Never unset: a legacy
@@ -2634,6 +3222,15 @@ final class AppState: ObservableObject {
     }
 
     func resetAllData() {
+        // 2026-11-27: the account's backup and iCloud photos go too — a reset
+        // that left them would bring everything back on the next restore.
+        // Started before the local wipe; each runs on its own if offline.
+        if CircleService.sessionUserID() != nil {
+            Task {
+                await JourneyBackup.shared.deleteRemote()
+                await PhotoCloudBackup.shared.deleteAll()
+            }
+        }
         logs = []
         profile = UserProfile.fresh(now: AppClock.now)
         // v4: the synced mirror and the pending writes go too. `AppSettings()`

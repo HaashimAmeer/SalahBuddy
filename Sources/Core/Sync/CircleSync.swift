@@ -151,7 +151,7 @@ enum CircleSyncSignal: Equatable, Sendable {
     static func forPush(_ kind: PushKind) -> CircleSyncSignal {
         switch kind {
         case .join: return .rosterChanged
-        case .post, .nudge: return .changed
+        case .post, .nudge, .salam: return .changed
         }
     }
 }

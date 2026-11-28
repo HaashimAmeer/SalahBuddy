@@ -194,11 +194,14 @@ private struct SmallCircleView: View {
                 CountTrack(progress: model.progress)
                     .padding(.top, 5)
             }
-            if model.phase != .empty {
+            if model.phase != .empty && !model.isSolo {
                 FaceRow(model: model)
                     .padding(.top, 8)
             }
+            YouLine(model: model)
+                .padding(.top, 8)
         }
+        .widgetURL(SharedBackend.todayDeepLink)
     }
 }
 
@@ -233,22 +236,17 @@ private struct MediumCircleView: View {
                     CountTrack(progress: model.progress)
                         .padding(.top, 5)
                 }
-                if model.streak > 0 {
-                    Text("🔥 \(model.streak)")
-                        .font(Theme.sans(12, .semibold))
-                        .foregroundStyle(WidgetTheme.gold)
-                        .padding(.top, 6)
-                }
+                YouLine(model: model)
+                    .padding(.top, 8)
             }
             .frame(width: 104, alignment: .leading)
 
             VStack(alignment: .leading, spacing: 6) {
                 if model.posts.isEmpty {
-                    Text(model.phase == .empty ? "Nothing to show yet"
-                                               : "Nobody has prayed this window yet")
-                        .font(Theme.sans(12, .medium))
-                        .foregroundStyle(WidgetTheme.inkMuted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // Centred in the column with a picture, rather than one
+                    // line of grey text in the top corner of an empty half.
+                    Spacer(minLength: 0)
+                    EmptyPostsNote(model: model)
                 } else {
                     // No trailing `Spacer` on purpose: a spacer is a subview
                     // and takes an equal share of a crowded row, which would
@@ -270,6 +268,81 @@ private struct MediumCircleView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .widgetURL(SharedBackend.todayDeepLink)
+    }
+}
+
+/// YOUR part of the window — the line the tile was missing. "✓ Prayed" once
+/// you have, a Post pill while the window is open and you have not, and the
+/// streak beside either. The pill is a `Link` to Today, which opens on the
+/// live prayer, whose card is the camera.
+private struct YouLine: View {
+    let model: CircleWidgetModel
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if model.phase == .open || model.phase == .closed {
+                if model.youLogged {
+                    Label("Prayed", systemImage: "checkmark.circle.fill")
+                        .font(Theme.sans(12, .bold))
+                        .foregroundStyle(WidgetTheme.accent)
+                        .labelStyle(CompactLabelStyle())
+                } else if model.phase == .open {
+                    Link(destination: SharedBackend.todayDeepLink) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "camera.fill").font(.system(size: 10, weight: .bold))
+                            Text("Post").font(Theme.sans(12, .bold))
+                        }
+                        .foregroundStyle(WidgetTheme.ground)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(WidgetTheme.accent))
+                    }
+                }
+            }
+            if model.streak > 0 {
+                Text("🔥 \(model.streak)")
+                    .font(Theme.sans(12, .semibold))
+                    .foregroundStyle(WidgetTheme.gold)
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+private struct CompactLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 3) { configuration.icon; configuration.title }
+    }
+}
+
+/// What the medium tile's right half says before anybody has posted.
+private struct EmptyPostsNote: View {
+    let model: CircleWidgetModel
+
+    private var line: String {
+        switch model.phase {
+        case .empty: return "Open SalahBuddy to get started"
+        case .beforeOpen: return "Opens soon"
+        case .closed: return "This window has ended"
+        case .open:
+            if model.isSolo { return model.youLogged ? "Done for this one 🤲" : "Your photo shows up here" }
+            return model.youLogged ? "Your circle's photos show up here"
+                                   : "Nobody yet. Be the first 🌙"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(model.prayer?.emoji ?? "🌙")
+                .font(.system(size: 22))
+            Text(line)
+                .font(Theme.sans(12.5, .semibold))
+                .foregroundStyle(WidgetTheme.inkMuted)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -323,6 +323,11 @@ struct NotifyBody: Encodable, Equatable, Sendable {
     static func nudge(recipientID: UUID, dayKey: String, prayer: Prayer) -> NotifyBody {
         NotifyBody(kind: "nudge", recipientID: recipientID, dayKey: dayKey, prayer: prayer)
     }
+
+    /// "Say salam" (2026-11-27).
+    static func salam(recipientID: UUID) -> NotifyBody {
+        NotifyBody(kind: "salam", recipientID: recipientID)
+    }
 }
 
 /// What `notify` answers with. It always replies 200 with a body describing
@@ -406,6 +411,7 @@ enum PushKind: String, Equatable, Sendable, CaseIterable {
     case post
     case join
     case nudge
+    case salam
 
     /// The key `notify`'s `data` block spells it under.
     static let payloadKey: String = "kind"
@@ -899,6 +905,7 @@ final class PushRegistrar {
     func remoteNotificationArrived(_ kind: PushKind) {
         lastReceived = kind
         onRemoteNotification?(kind)
+        if kind == .salam { Task { await Salams.shared.refresh() } }
     }
 
     // MARK: - notify (SPEC-V4 §6)
@@ -933,6 +940,14 @@ final class PushRegistrar {
     @discardableResult
     func nudge(recipientID: UUID, dayKey: String, prayer: Prayer) async -> NotifyOutcome {
         await send(.nudge(recipientID: recipientID, dayKey: dayKey, prayer: prayer))
+    }
+
+    /// "Say salam" to someone who just joined. A simulated member is local.
+    func salam(member: CircleMember) async -> NotifyOutcome {
+        guard !member.isYou, let recipientID = UUID(uuidString: member.id) else {
+            return .skipped(reason: PushRegistrar.simulatedMemberReason)
+        }
+        return await send(.salam(recipientID: recipientID))
     }
 
     /// The call-site-shaped overload: the grid holds `CircleMember`s, whose

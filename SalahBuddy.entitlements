@@ -43,6 +43,19 @@
 	     over by `SessionKeychain`, which names BOTH groups explicitly — an
 	     unnamed query searches every entitled group rather than just the
 	     default, and a delete matches the same way.) -->
+	<!-- 2026-11-27: your own prayer photos back up to your PRIVATE iCloud
+	     (CloudKit private database) — it uses the person's iCloud storage,
+	     not ours, and only they can read it. Container registered on the App
+	     ID in the developer portal. App only: the widget and NSE don't touch
+	     it. -->
+	<key>com.apple.developer.icloud-services</key>
+	<array>
+		<string>CloudKit</string>
+	</array>
+	<key>com.apple.developer.icloud-container-identifiers</key>
+	<array>
+		<string>iCloud.org.amacvoters.salahbuddymock</string>
+	</array>
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)org.amacvoters.salahbuddymock</string>

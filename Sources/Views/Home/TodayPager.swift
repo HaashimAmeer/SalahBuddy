@@ -8,32 +8,70 @@ import SwiftUI
 struct TodayPager: View {
     let onPost: (TodayPage) -> Void
     let onEnlarge: (GridEntry, Prayer) -> Void
+    @AppStorage("hasSwipedPrayers") private var hasSwipedPrayers = false
 
     @EnvironmentObject private var state: AppState
     @Environment(\.appNow) private var now
 
     @State private var selection: String?
     @State private var travelSuggestionDismissed = false
+    /// Which way the content slides: true = to a later prayer.
+    @State private var forward = true
+    /// Where the circle's photo carousels are on screen: a sideways drag
+    /// that starts on one pages the photos, not the prayers.
+    @State private var carouselFrames: [CGRect] = []
+
+    private func go(to id: String, in pages: [TodayPage]) {
+        let from = pages.firstIndex { $0.id == selection } ?? 0
+        let to = pages.firstIndex { $0.id == id } ?? 0
+        guard from != to else { return }
+        forward = to > from
+        UISelectionFeedbackGenerator().selectionChanged()
+        // Short and eased: a full-width spring kept BOTH prayers fully
+        // rendered on screen for most of a second, which is the lag.
+        withAnimation(.easeOut(duration: 0.22)) { selection = id }
+    }
 
     var body: some View {
         let pages = state.todayPages(now: now)
         let currentIndex = TodayPages.currentIndex(in: pages, now: now)
         let currentID = pages.indices.contains(currentIndex) ? pages[currentIndex].id : nil
 
-        TabView(selection: $selection) {
-            ForEach(pages) { page in
-                TodayPageView(page: page,
+        // ONE page view, not a TabView of them (2026-11-26): the header and
+        // the day row stay put, and only the prayer below them slides when
+        // you change prayer — by arrow, chip or a sideways swipe on it.
+        let shown = pages.first { $0.id == selection } ?? pages.first { $0.id == currentID } ?? pages.first
+        Group {
+            if let shown {
+                TodayPageView(page: shown,
                               pages: pages,
                               currentID: currentID,
-                              select: { id in withAnimation(Theme.spring) { selection = id } },
+                              forward: forward,
+                              select: { id in go(to: id, in: pages) },
                               onPost: onPost,
                               onEnlarge: onEnlarge,
                               travelSuggestionDismissed: $travelSuggestionDismissed)
-                    .tag(Optional(page.id))
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 30, coordinateSpace: .global)
+                            .onEnded { drag in
+                                guard !carouselFrames.contains(where: { $0.contains(drag.startLocation) })
+                                else { return }
+                                let dx = drag.translation.width, dy = drag.translation.height
+                                guard abs(dx) > 60, abs(dx) > abs(dy) * 1.5,
+                                      let i = pages.firstIndex(where: { $0.id == shown.id }) else { return }
+                                let j = dx < 0 ? i + 1 : i - 1
+                                if pages.indices.contains(j) { go(to: pages[j].id, in: pages) }
+                            })
             }
         }
-        .tabViewStyle(.page(indexDisplayMode: .never))
+        .onPreferenceChange(CarouselFramesKey.self) { carouselFrames = $0 }
         .onAppear { if selection == nil { selection = currentID } }
+        .onChange(of: selection) { previous, now in
+            // A move away from the live prayer that the app did not make.
+            if previous != nil, now != currentID, !hasSwipedPrayers {
+                withAnimation(Theme.spring) { hasSwipedPrayers = true }
+            }
+        }
         // A new window opening moves you onto it; a page you swiped to on
         // purpose stays put otherwise.
         .onChange(of: currentID) { previous, current in
@@ -57,6 +95,7 @@ struct TodayPageView: View {
     let page: TodayPage
     let pages: [TodayPage]
     let currentID: String?
+    var forward: Bool = true
     let select: (String) -> Void
     let onPost: (TodayPage) -> Void
     let onEnlarge: (GridEntry, Prayer) -> Void
@@ -69,6 +108,8 @@ struct TodayPageView: View {
     @State private var showRecharge = false
     @State private var showResume = false
     @State private var showXPInfo = false
+    @Environment(ModalHost.self) private var modalHost
+    @Environment(\.selectTab) private var selectTab
 
     private var isCurrent: Bool { page.id == currentID }
     private var currentPage: TodayPage? { pages.first { $0.id == currentID } }
@@ -84,6 +125,9 @@ struct TodayPageView: View {
                     YourDayRow(pages: pages, selectedID: page.id, select: select)
                         .tutorialTarget(.earlierToday)
                         .id("tour-earlier")
+                    // Everything below the day row is THE PRAYER, and it
+                    // crossfades when the prayer changes.
+                    VStack(alignment: .leading, spacing: 14) {
                     viewingBanner
                     PrayerCard(page: page, status: status, isCurrent: isCurrent,
                                onPost: { onPost(page) },
@@ -100,6 +144,12 @@ struct TodayPageView: View {
                     CircleFeed(page: page, status: status,
                                onEnlarge: { onEnlarge($0, page.prayer) })
                     endCard(proxy)
+                    }
+                    // A quick crossfade (2026-11-26, chosen over a slide and a
+                    // card lift). Short, so two prayers are only both on
+                    // screen for a moment.
+                    .id(page.id)
+                    .transition(.opacity)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 18)
@@ -121,28 +171,24 @@ struct TodayPageView: View {
                 }
             }
         }
-        .sheet(isPresented: $showRecharge) {
-            RecoverySheet().environmentObject(state)
+        // Not sheets any more (2026-11-26): the dhikr shortcut goes to the
+        // Dhikr TAB rather than opening a second copy of it, and the two small
+        // ones are centred cards (`ModalHost`). The flags stay as the triggers
+        // because the cards below set them through bindings.
+        .onChange(of: showRecharge) { _, open in
+            guard open else { return }
+            showRecharge = false
+            selectTab(3)
         }
-        .sheet(isPresented: $showResume) {
-            ResumeSheet()
-                .environmentObject(state)
-                .presentationDetents([.medium])
+        .onChange(of: showResume) { _, open in
+            guard open else { return }
+            showResume = false
+            modalHost.present { ResumeSheet() }
         }
-        .sheet(isPresented: $showXPInfo) {
-            NavigationStack {
-                ScrollView { ScoringExplainerContent().padding(16) }
-                    .background(Theme.bg)
-                    .navigationTitle("How scoring works")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showXPInfo = false }
-                        }
-                    }
-            }
-            .environmentObject(state)
-            .presentationDetents([.medium, .large])
+        .onChange(of: showXPInfo) { _, open in
+            guard open else { return }
+            showXPInfo = false
+            modalHost.present { ScoringExplainerContent() }
         }
     }
 
@@ -171,7 +217,7 @@ struct TodayPageView: View {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Theme.bg))
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -209,7 +255,7 @@ struct TodayPageView: View {
                         .padding(.vertical, 10)
                         .background(RoundedRectangle(cornerRadius: 14).fill(Theme.green))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
             .padding(14)
             .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Theme.surface))
@@ -221,7 +267,7 @@ struct TodayPageView: View {
     private func openLine(_ current: TodayPage) -> String {
         let left = "\(HomeTimeFormat.countdown(to: current.end, from: now)) left"
         guard let tier = state.pageTier(current), tier.isInWindow else { return left }
-        return "\(left) · +\(tier.xp) XP now"
+        return "\(left), +\(tier.xp) XP if you pray now"
     }
 
     // MARK: Up next / dhikr
@@ -264,7 +310,7 @@ struct TodayPageView: View {
                         Text("Dhikr & deeds while you wait")
                             .font(Theme.sans(15, .heavy))
                             .foregroundStyle(Theme.inkDeep)
-                        Text("🌟 \(state.dhikrToday) dhikr today · +\(state.recoveryXPToday) XP")
+                        Text("🌟 \(state.dhikrToday) dhikr today, +\(state.recoveryXPToday) XP")
                             .font(Theme.sans(12, .semibold))
                             .foregroundStyle(Theme.inkMuted)
                     }
@@ -277,7 +323,7 @@ struct TodayPageView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .cardStyle()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
         }
     }
 
@@ -286,23 +332,14 @@ struct TodayPageView: View {
     @ViewBuilder
     private func endCard(_ proxy: ScrollViewProxy) -> some View {
         if !state.isSoloMode, scrolledIntoFeed {
-            VStack(spacing: 10) {
-                Text(page.prayer.emoji).font(.system(size: 36))
-                Text("That's everyone for \(page.title)")
-                    .font(Theme.sans(18, .heavy))
-                    .foregroundStyle(Theme.inkDeep)
-                Button("Back to the top") {
-                    withAnimation(Theme.spring) { proxy.scrollTo("tour-home-top", anchor: .top) }
-                }
-                .font(Theme.sans(15, .heavy))
-                .foregroundStyle(Theme.inkDeep)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
-                .background(RoundedRectangle(cornerRadius: 16).fill(Theme.surface))
-                .buttonStyle(.plain)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 30)
+            // A quiet end line (2026-11-26). Its own "Back to the top" button
+            // sat under the floating "↑ Isha" pill doing the same job.
+            Text("That's everyone for \(page.title) \(page.prayer.emoji)")
+                .font(Theme.sans(13, .semibold))
+                .foregroundStyle(Theme.inkMuted)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 12)
+                .padding(.bottom, 90)   // clear of the floating controls
         }
     }
 
@@ -323,7 +360,7 @@ struct TodayPageView: View {
                         .background(Capsule().fill(Theme.inkDeep))
                         .shadow(color: .black.opacity(0.2), radius: 9, y: 6)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
 
                 if isCurrent, status == .open {
                     HStack {
@@ -339,7 +376,7 @@ struct TodayPageView: View {
                                 .background(Circle().fill(Theme.green))
                                 .shadow(color: Theme.green.opacity(0.5), radius: 0, y: 5)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressable)
                         .accessibilityLabel("Post your \(page.title) photo")
                     }
                     .padding(.trailing, 18)
@@ -369,40 +406,38 @@ struct YourDayRow: View {
     let pages: [TodayPage]
     let selectedID: String
     let select: (String) -> Void
+    @Namespace private var selectionNS
 
     @EnvironmentObject private var state: AppState
     @Environment(\.appNow) private var now
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("YOUR DAY")
-                    .font(Theme.sans(12, .heavy))
-                    .foregroundStyle(Theme.inkMuted)
-                Spacer()
-                Text(summary)
-                    .font(Theme.sans(12, .bold))
-                    .foregroundStyle(Theme.inkMuted)
-            }
-            .padding(.horizontal, 2)
+            // No "YOUR DAY" label or ‹ › arrows (2026-11-26): the chips are
+            // the navigation, and swiping the card does the same.
 
             HStack(spacing: 6) {
                 ForEach(pages) { page in
                     chip(page)
                 }
             }
+            if !hasSwipedPrayers {
+                HStack(spacing: 6) {
+                    Image(systemName: "hand.draw.fill")
+                    Text("Swipe the card sideways to move between prayers")
+                }
+                .font(Theme.sans(12, .semibold))
+                .foregroundStyle(Theme.inkMuted)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 2)
+                .transition(.opacity)
+            }
         }
     }
 
-    private var summary: String {
-        let today = pages.filter { !$0.isYesterdayIsha }
-        let done = today.filter {
-            if case .logged = state.pageStatus($0, now: now) { return true }
-            return false
-        }
-        .reduce(0) { $0 + ($1.combinedWith == nil ? 1 : 2) }
-        return "\(done) of 5 · +\(state.todayXP) XP"
-    }
+    /// Set the first time the person changes prayer (swipe, chip or arrow),
+    /// after which the hint has done its job.
+    @AppStorage("hasSwipedPrayers") private var hasSwipedPrayers = false
 
     private func chip(_ page: TodayPage) -> some View {
         let status = state.pageStatus(page, now: now)
@@ -416,29 +451,39 @@ struct YourDayRow: View {
                     .font(Theme.sans(11, .heavy))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                Text(page.isYesterdayIsha ? "last night" : label(page, status))
+                Text(page.isYesterdayIsha ? "Last night" : label(page, status))
                     .font(Theme.sans(10, .heavy))
                     .foregroundStyle(look.sub)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .minimumScaleFactor(0.6)
                     .monospacedDigit()
             }
             .foregroundStyle(look.ink)
+            // Inner padding (2026-11-26): with six chips before Fajr the
+            // labels ran into the chip's edges.
+            .padding(.horizontal, 5)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(look.bg))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(selected ? Theme.inkDeep : .clear, lineWidth: 2))
-            .scaleEffect(selected ? 1.04 : 1)
-            .animation(Theme.spring, value: selected)
+            // ONE outline that slides from chip to chip (2026-11-26) — the
+            // motion lives here, so the content below can change instantly.
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Theme.inkDeep, lineWidth: 2)
+                        .matchedGeometryEffect(id: "selected-prayer", in: selectionNS)
+                }
+            }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .accessibilityLabel("\(page.title), \(label(page, status))")
     }
 
     private func label(_ page: TodayPage, _ status: TodayPageStatus) -> String {
         switch status {
         case .logged(let log):
+            // Blue chips are make-ups; say so, since colour alone didn't.
+            if log.tier == .qada { return "Made up" }
             return log.tier.xp > 0 ? "✓ +\(log.tier.xp)" : "✓"
         case .open:
             return HomeTimeFormat.countdown(to: page.end, from: now)
@@ -446,6 +491,8 @@ struct YourDayRow: View {
             return page.start.map(HomeTimeFormat.clock) ?? ""
         case .missed:
             return "Missed"
+        case .beforeJoining:
+            return "Earlier"
         case .excused:
             return "Resting"
         }
@@ -463,6 +510,8 @@ struct YourDayRow: View {
             return (Theme.surface, Theme.inkDeep, Theme.inkMuted)
         case .missed:
             return (Theme.mist.opacity(0.45), Theme.inkMuted, Theme.inkMuted)
+        case .beforeJoining:
+            return (Theme.surface.opacity(0.7), Theme.inkDeep, Theme.inkMuted)
         case .excused:
             return (Theme.lilac.opacity(0.2), Theme.inkDeep, Theme.lilac)
         }
@@ -484,6 +533,7 @@ struct PrayerCard: View {
     @Binding var showResume: Bool
     @Binding var showXPInfo: Bool
 
+    @Environment(ModalHost.self) private var modalHost
     @EnvironmentObject private var state: AppState
     @Environment(\.appNow) private var now
 
@@ -497,6 +547,8 @@ struct PrayerCard: View {
             upcomingCard
         case .missed(let canMakeUp):
             missedCard(canMakeUp: canMakeUp)
+        case .beforeJoining(let canMakeUp):
+            missedCard(canMakeUp: canMakeUp, beforeJoining: true)
         case .excused:
             restingCard
         }
@@ -517,51 +569,148 @@ struct PrayerCard: View {
         let mine = state.gridEntries(for: page.prayer, dayKey: page.dayKey)
             .first { $0.member.isYou }
         if let mine, case .posted = mine.state {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    title
-                    Spacer(minLength: 4)
-                    pill(log.tier.label, Theme.color(for: .inWindow(log.tier)))
-                    pill("+\(log.xp) XP", Theme.gold, ink: Color(hex: 0x3A2A00))
-                }
+            // ONE card (2026-11-26): the photo at 4:3 inside it, and the
+            // facts — prayer, time, tier, XP, caption — in a footer under it,
+            // instead of a header row of pills over a full-bleed square with
+            // "You 6:07 PM" painted across it. Undo moved into the "…" menu
+            // (and a long-press): it is rare, and it sat there like a CTA.
+            let canUndo = isCurrent && (page.dayKey == state.todayKey || page.isYesterdayIsha)
+            VStack(alignment: .leading, spacing: 12) {
                 GeometryReader { geo in
-                    PhotoSquare(entry: mine, size: geo.size.width)
+                    PhotoSquare(entry: mine, size: geo.size.width, bare: true)
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 }
-                .aspectRatio(1, contentMode: .fit)
+                .aspectRatio(4 / 3, contentMode: .fit)
                 .contentShape(Rectangle())
                 .onTapGesture { onEnlarge(mine) }
-                .shadow(color: Theme.inkDeep.opacity(0.14), radius: 12, y: 8)
-                if isCurrent, page.dayKey == state.todayKey || page.isYesterdayIsha {
-                    Button("Undo post") { undo() }
-                        .font(Theme.sans(12, .bold))
-                        .foregroundStyle(Theme.inkMuted)
-                        .buttonStyle(.plain)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
+
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(page.prayer.emoji) \(page.title)")
+                            .font(Theme.sans(19, .heavy))
+                            .foregroundStyle(Theme.inkDeep)
+                        HStack(spacing: 8) {
+                            Text("Posted \(HomeTimeFormat.clock(log.loggedAt))")
+                                .font(Theme.sans(12.5, .semibold))
+                                .foregroundStyle(Theme.inkMuted)
+                            if let tag = log.placeTag {
+                                Text("\(tag.emoji) \(log.placeName ?? tag.displayName)")
+                                    .font(Theme.sans(11.5, .bold))
+                                    .foregroundStyle(Theme.inkDeep)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Theme.bg))
+                            }
+                        }
+                        .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    Text("+\(log.xp) XP")
+                        .font(Theme.sans(14, .heavy))
+                        .foregroundStyle(Theme.color(for: .inWindow(log.tier)))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Theme.color(for: .inWindow(log.tier)).opacity(0.14)))
+                    if canUndo {
+                        Menu {
+                            Button {
+                                modalHost.present { EditPostCard(log: log) }
+                            } label: {
+                                Label("Edit caption or place", systemImage: "pencil")
+                            }
+                            Button(role: .destructive) { undo() } label: {
+                                Label("Undo post", systemImage: "arrow.uturn.backward")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(Theme.inkMuted)
+                                .frame(width: 34, height: 34)
+                                .background(Circle().fill(Theme.bg))
+                        }
+                        .accessibilityLabel("More")
+                    }
+                }
+                if let caption = log.caption, !caption.isEmpty {
+                    Text(caption)
+                        .font(Theme.sans(14, .semibold))
+                        .foregroundStyle(Theme.inkDeep)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(12)
+            .padding(.bottom, 2)
+            .cardStyle()
+            .contextMenu {
+                if canUndo {
+                    Button {
+                        modalHost.present { EditPostCard(log: log) }
+                    } label: { Label("Edit caption or place", systemImage: "pencil") }
+                    Button(role: .destructive) { undo() } label: {
+                        Label("Undo post", systemImage: "arrow.uturn.backward")
+                    }
                 }
             }
         } else {
             // Made up, forgot to log, or an old photo-less log.
-            VStack(alignment: .leading, spacing: 6) {
-                title
-                HStack {
-                    Text(log.tier == .forgot ? "✓ \(log.tier.label)" : "💙 \(log.tier.label)")
-                        .font(Theme.sans(16, .heavy))
-                        .foregroundStyle(Theme.inkDeep)
+            // Same shape as the Missed card (2026-11-26): title with a status
+            // pill on the right, the details underneath.
+            let madeUp = log.tier != .forgot
+            let tint = madeUp ? Theme.qadaBlue : Theme.green
+            // Takes-back like the photo card (2026-11-26): a "…" menu and a
+            // long-press, for a make-up tapped by mistake.
+            let undoLabel = madeUp ? "Undo make-up" : "Undo"
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    title
+                    Spacer(minLength: 4)
+                    Label(madeUp ? "Made up" : "Prayed", systemImage: madeUp ? "heart.fill" : "checkmark.circle.fill")
+                        .font(Theme.sans(12, .heavy))
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(tint.opacity(0.14)))
+                    Menu {
+                        Button(role: .destructive) { undoMadeUp(log) } label: {
+                            Label(undoLabel, systemImage: "arrow.uturn.backward")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(Theme.inkMuted)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(Theme.surface.opacity(0.7)))
+                    }
+                    .accessibilityLabel("More")
+                }
+                HStack(alignment: .firstTextBaseline) {
+                    Text(madeUp ? "Logged \(HomeTimeFormat.clock(log.loggedAt)) as a make-up"
+                                : "Prayed on time, logged \(HomeTimeFormat.clock(log.loggedAt))")
+                        .font(Theme.sans(14, .semibold))
+                        .foregroundStyle(Theme.inkMuted)
                     Spacer()
                     if log.xp > 0 {
                         Text("+\(log.xp) XP")
                             .font(Theme.sans(15, .heavy))
-                            .foregroundStyle(Theme.qadaBlue)
+                            .foregroundStyle(tint)
                     }
                 }
-                Text("Logged \(HomeTimeFormat.clock(log.loggedAt))")
-                    .font(Theme.sans(12, .semibold))
-                    .foregroundStyle(Theme.inkMuted)
             }
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(cardFill([Color(hex: 0xE8EEFC), Color(hex: 0xC9D6F6)]))
+            .contextMenu {
+                Button(role: .destructive) { undoMadeUp(log) } label: {
+                    Label(undoLabel, systemImage: "arrow.uturn.backward")
+                }
+            }
         }
+    }
+
+    private func undoMadeUp(_ log: PrayerLog) {
+        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        withAnimation(Theme.spring) { state.undoLog(id: log.id) }
     }
 
     private func undo() {
@@ -575,7 +724,9 @@ struct PrayerCard: View {
     // MARK: Open
 
     private var openCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        // Room to breathe (2026-11-26): the callout made this card taller,
+        // and at 6pt between rows it read as one crowded block.
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 title
                 Spacer(minLength: 4)
@@ -601,27 +752,56 @@ struct PrayerCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             tierBar
+                .padding(.top, 2)
             Button {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 onPost()
             } label: {
-                Text("Tap to post 📸")
-                    .font(Theme.sans(17, .heavy))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.green))
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color(hex: 0x1F8A50)).offset(y: 4))
+                HStack(spacing: 10) {
+                    Image(systemName: "camera.fill")
+                        .font(.system(size: 17, weight: .bold))
+                    Text("Post now")
+                        .font(Theme.sans(18, .heavy))
+                    if let xp = state.pageTier(page)?.xp {
+                        Text("+\(xp) XP")
+                            .font(Theme.sans(13, .heavy))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(.white.opacity(0.22)))
+                    }
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 56)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .padding(.top, 8)
+            .buttonStyle(SinkButtonStyle())
+            // Calm by default; in the last five minutes before the XP drops
+            // the glow slowly breathes — motion only when it means something.
+            .background {
+                if urgentDrop {
+                    UrgentGlow()
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(.top, 4)
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 16)
-        .padding(.bottom, 22)
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+        .padding(.bottom, 24)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardFill([Color(hex: 0xDFF2E6), Color(hex: 0xBFE3CD)]))
+        // White with a green edge, like every other card (2026-11-26): the
+        // mint-to-green gradient melted into the mint page, and the gold
+        // callout had nothing to stand against.
+        .background(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .fill(Theme.surface)
+                .shadow(color: Theme.inkDeep.opacity(0.08), radius: 12, y: 6)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(Theme.green.opacity(0.28), lineWidth: 1.5)
+        )
     }
 
     /// The gold bar: how long the XP you would earn now lasts. Tap for the
@@ -632,35 +812,53 @@ struct PrayerCard: View {
             let combinedWindow = page.combinedWith != nil ? state.combinedWindow(lead: page.prayer) : nil
             let window = combinedWindow ?? page.window
             let boundary = window.flatMap { TodayPages.tierBoundary(for: $0, at: now) }
+            // An urgency CALLOUT, not a footnote (2026-11-26): what you get
+            // for praying now, and when that drops — with the bar under it.
+            // Lighter (2026-11-26): no tinted box or separate (i) — one line
+            // saying the reward and when it drops, the stage bar under it.
+            // The whole thing still opens "How scoring works".
             Button { showXPInfo = true } label: {
-                HStack(spacing: 10) {
-                    if let window, let boundary {
-                        let quarter = window.end.timeIntervalSince(window.start) / 4
-                        let left = max(0, boundary.timeIntervalSince(now))
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color(hex: 0x7A5600).opacity(0.14))
-                                Capsule().fill(Theme.gold)
-                                    .frame(width: geo.size.width * CGFloat(quarter > 0 ? left / quarter : 0))
-                            }
-                        }
-                        .frame(height: 6)
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-                    Text(barLabel(tier: tier, boundary: boundary))
-                        .font(Theme.sans(12, .heavy))
-                        .foregroundStyle(Color(hex: 0x7A5600))
+                VStack(alignment: .leading, spacing: 10) {
+                    // One short line; the bar below already shows what the
+                    // XP drops to.
+                    Text(xpLine(tier: tier, boundary: boundary))
+                        .font(Theme.sans(15, .heavy))
+                        .foregroundStyle(Color(hex: 0x5C4100))
                         .monospacedDigit()
-                        .lineLimit(1)
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Color(hex: 0x7A5600))
+                    if let window {
+                        StageBar(window: window, tier: tier)
+                    }
                 }
-                .padding(.vertical, 4)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             .accessibilityLabel("What the XP bar means")
+        }
+    }
+
+    private func xpLine(tier: LogTier, boundary: Date?) -> String {
+        let each = page.combinedWith != nil ? " each" : ""
+        guard let boundary else { return "⚡ +\(tier.xp) XP\(each) until it closes" }
+        return "⚡ +\(tier.xp) XP\(each) for \(HomeTimeFormat.countdown(to: boundary, from: now))"
+    }
+
+    /// Under five minutes until the XP drops (or the window closes).
+    private var urgentDrop: Bool {
+        guard state.pageTier(page)?.isInWindow == true else { return false }
+        let window = (page.combinedWith != nil ? state.combinedWindow(lead: page.prayer) : nil) ?? page.window
+        guard let window, let boundary = TodayPages.tierBoundary(for: window, at: now) else { return false }
+        return boundary.timeIntervalSince(now) < 5 * 60
+    }
+
+    /// "Drops to +20 in 16m 46s" — or, in the last quarter, the window itself.
+    private func dropLine(tier: LogTier, boundary: Date?) -> String {
+        guard let boundary else { return "Until the window closes" }
+        let left = HomeTimeFormat.countdown(to: boundary, from: now)
+        switch tier {
+        case .onTime: return "Drops to +\(LogTier.prayed.xp) in \(left)"
+        case .prayed: return "Drops to +\(LogTier.lastCall.xp) in \(left)"
+        case .lastCall: return "Drops to +\(LogTier.closeCall.xp) in \(left)"
+        default: return "Window closes in \(left)"
         }
     }
 
@@ -692,10 +890,24 @@ struct PrayerCard: View {
         .background(cardFill([Theme.greenSoft.opacity(0.5), Theme.surface]))
     }
 
-    private func missedCard(canMakeUp: Bool) -> some View {
+    private func missedCard(canMakeUp: Bool, beforeJoining: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            title
-            Text("You didn't log it · window ended at \(HomeTimeFormat.clock(page.end))")
+            HStack(spacing: 8) {
+                title
+                Spacer(minLength: 4)
+                if !beforeJoining {
+                    Label("Missed", systemImage: "exclamationmark.circle.fill")
+                        .font(Theme.sans(12, .heavy))
+                        .foregroundStyle(Color(hex: 0xB4621B))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Theme.amber.opacity(0.18)))
+                }
+            }
+            Text(beforeJoining
+                 ? "Ended at \(HomeTimeFormat.clock(page.end)), before you started. Already prayed it? Add it, it still counts 💙"
+                 : "Not logged. The window ended at \(HomeTimeFormat.clock(page.end)).")
+                .fixedSize(horizontal: false, vertical: true)
                 .font(Theme.sans(14, .bold))
                 .foregroundStyle(Theme.inkMuted)
             if canMakeUp {
@@ -709,19 +921,38 @@ struct PrayerCard: View {
                         }
                     }
                 } label: {
-                    Text("Make up \(page.title) · +\(LogTier.qada.xp) XP")
+                    Text(beforeJoining ? "I prayed \(page.title), +\(LogTier.qada.xp) XP"
+                                       : "Make up \(page.title) for +\(LogTier.qada.xp) XP")
                         .font(Theme.sans(15, .heavy))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(beforeJoining ? Color(hex: 0x1F8A50) : Theme.qadaBlue)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
-                        .background(RoundedRectangle(cornerRadius: 16).fill(Theme.qadaBlue))
+                        // A soft tint, not a saturated slab: the solid blue on
+                        // a grey card clashed with the mint everywhere else
+                        // (2026-11-26). Green when it may well have been
+                        // prayed on time; blue only for a true make-up, the
+                        // same blue as the make-up rows below it.
+                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill((beforeJoining ? Theme.green : Theme.qadaBlue).opacity(0.14)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardFill([Color(hex: 0xEEF1EF), Color(hex: 0xD6DCD8)]))
+        // White, like every card, with the edge saying what happened: amber
+        // for a real miss (a warning, inside the no-red palette), calm green
+        // for a window that closed before you installed (2026-11-26).
+        .background(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .fill(Theme.surface)
+                .shadow(color: Theme.inkDeep.opacity(0.08), radius: 12, y: 6)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(beforeJoining ? Theme.green.opacity(0.28) : Theme.amber.opacity(0.7),
+                              lineWidth: beforeJoining ? 1.5 : 2)
+        )
     }
 
     private var restingCard: some View {
@@ -744,9 +975,15 @@ struct PrayerCard: View {
                         .foregroundStyle(Color(hex: 0x4B3470))
                         .frame(maxWidth: .infinity)
                         .frame(height: 46)
-                        .background(RoundedRectangle(cornerRadius: 14).fill(Theme.surface))
+                        // A soft lilac secondary button beside the solid
+                        // "Resume prayers" (2026-11-26): it was white on the
+                        // card's white and disappeared.
+                        .background(RoundedRectangle(cornerRadius: 14)
+                            .fill(Theme.lilac.opacity(0.16)))
+                        .overlay(RoundedRectangle(cornerRadius: 14)
+                            .strokeBorder(Theme.lilac.opacity(0.55), lineWidth: 1.5))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 if state.isOnBreak {
                     Button { showResume = true } label: {
                         Text("Resume prayers")
@@ -756,7 +993,7 @@ struct PrayerCard: View {
                             .frame(height: 46)
                             .background(RoundedRectangle(cornerRadius: 14).fill(Theme.lilac))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 }
             }
             .padding(.top, 4)
@@ -778,10 +1015,16 @@ struct PrayerCard: View {
             .lineLimit(1)
     }
 
+    /// White, flat, with an outline in the card's own colour (2026-11-26):
+    /// the diagonal gradients faded across the card and into the page. The
+    /// darker of the two colours given is used for the edge.
     private func cardFill(_ colors: [Color]) -> some View {
-        RoundedRectangle(cornerRadius: 28, style: .continuous)
-            .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
-            .shadow(color: Theme.inkDeep.opacity(0.1), radius: 12, y: 8)
+        let edge = colors.last ?? Theme.green
+        return RoundedRectangle(cornerRadius: 28, style: .continuous)
+            .fill(Theme.surface)
+            .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(edge, lineWidth: 1.5))
+            .shadow(color: Theme.inkDeep.opacity(0.08), radius: 12, y: 6)
     }
 }
 
@@ -805,12 +1048,38 @@ struct CircleFeed: View {
             note("Your circle's \(page.title) photos show up here once it opens.")
         } else {
             let entries = feedEntries
-            VStack(alignment: .leading, spacing: 14) {
+            // Lazy: a feed of full-width photo cards is the heaviest thing on
+            // the page, and only the ones on screen need building.
+            // Posts get full cards; everyone still to pray shares ONE compact
+            // card of rows (2026-11-26) — a whole tall card per person was
+            // mostly empty space around one line.
+            let waiting = entries.filter { $0.state == .waiting }
+            let rest = entries.filter { $0.state != .waiting }
+            LazyVStack(alignment: .leading, spacing: 14) {
                 header(entries)
-                ForEach(entries) { entry in
-                    FeedCard(entry: entry, page: page,
-                             nudgeAllowed: nudgeAllowed,
-                             onEnlarge: onEnlarge)
+                if !waiting.isEmpty {
+                    WaitingCard(entries: waiting, page: page, nudgeAllowed: nudgeAllowed)
+                }
+                // Everyone who prayed, as ONE story-style card you tap or
+                // swipe through (2026-11-26) — the full-screen viewer's
+                // interface brought into the feed, so nobody has to open a
+                // photo and then page. Made-ups and misses sit as quiet rows
+                // under it.
+                let posts = rest.filter { if case .posted = $0.state { return true }; return false }
+                let others = rest.filter { if case .posted = $0.state { return false }; return true }
+                if !posts.isEmpty || !others.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if !posts.isEmpty {
+                            PrayedCarousel(entries: posts, onEnlarge: onEnlarge)
+                        }
+                        ForEach(Array(others.enumerated()), id: \.element.id) { i, entry in
+                            if i > 0 || !posts.isEmpty { Divider().padding(.vertical, 12) }
+                            QuietFeedRow(entry: entry)
+                        }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .cardStyle()
                 }
             }
         }
@@ -849,7 +1118,7 @@ struct CircleFeed: View {
             }
         }.count
         return HStack(alignment: .firstTextBaseline) {
-            Text("YOUR CIRCLE · \(page.title.uppercased())")
+            Text("YOUR CIRCLE AT \(page.title.uppercased())")
                 .font(Theme.sans(12, .heavy))
                 .foregroundStyle(Theme.inkMuted)
             Spacer()
@@ -906,25 +1175,41 @@ struct FeedCard: View {
                         Text(entry.member.name)
                             .font(Theme.sans(16, .heavy))
                             .foregroundStyle(Theme.inkDeep)
-                        Text(HomeTimeFormat.clock(at))
-                            .font(Theme.sans(12, .semibold))
-                            .foregroundStyle(Theme.inkMuted)
+                        // Time and place here, small — not painted across the
+                        // photo in 50pt type (2026-11-26).
+                        HStack(spacing: 6) {
+                            Text(HomeTimeFormat.clock(at))
+                            if let place = entry.placeLabel {
+                                Text(place)
+                            }
+                        }
+                        .font(Theme.sans(12.5, .semibold))
+                        .foregroundStyle(Theme.inkMuted)
+                        .lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    Text(tier.label)
-                        .font(Theme.sans(12, .heavy))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 10)
-                            .fill(Theme.color(for: .inWindow(tier))))
+                    // No "On time!" / "Getting late" verdict on a FRIEND's
+                    // prayer (2026-11-26): the feed is for praying together,
+                    // not grading each other. Their score still counts on the
+                    // leaderboard; your own card still shows your tier.
                 }
                 GeometryReader { geo in
-                    PhotoSquare(entry: entry, size: geo.size.width)
+                    PhotoSquare(entry: entry, size: geo.size.width, bare: true)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
+                // Square, the shape the photo is stored in, so nothing is
+                // cropped away.
                 .aspectRatio(1, contentMode: .fit)
                 .contentShape(Rectangle())
                 .onTapGesture { onEnlarge(entry) }
+                if let caption = entry.caption, !caption.isEmpty {
+                    Text(caption)
+                        .font(Theme.sans(14.5, .semibold))
+                        .foregroundStyle(Theme.inkDeep)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 2)
+                }
             }
         case .qada(let at):
             statusCard(emoji: entry.member.emoji,
@@ -937,14 +1222,22 @@ struct FeedCard: View {
                        subtitle: minutesIn,
                        colors: [Color(hex: 0xDCEFE2), Color(hex: 0xC4E2CF)]) {
                 if nudgeAllowed {
-                    NudgeChip(member: entry.member, prayer: page.prayer, dayKey: page.dayKey)
-                        .scaleEffect(1.15)
-                        .padding(.top, 4)
+                    VStack(spacing: 6) {
+                        NudgeChip(member: entry.member, prayer: page.prayer, dayKey: page.dayKey)
+                        if !state.nudgesSent.contains(state.nudgeKey(member: entry.member,
+                                                                     prayer: page.prayer,
+                                                                     dayKey: page.dayKey)) {
+                            Text("Sends \(entry.member.name) a gentle reminder")
+                                .font(Theme.sans(11.5, .semibold))
+                                .foregroundStyle(Theme.inkMuted)
+                        }
+                    }
+                    .padding(.top, 4)
                 }
             }
         case .missed, .excused:
             statusCard(emoji: entry.member.emoji,
-                       title: "\(entry.member.name) · not logged",
+                       title: "\(entry.member.name) didn't log it",
                        subtitle: "A make-up still counts 💙",
                        colors: [Color(hex: 0xE4E8E5), Color(hex: 0xC9CFCB)]) { EmptyView() }
         }
@@ -984,5 +1277,423 @@ struct FeedCard: View {
         .padding(.horizontal, 20)
         .background(RoundedRectangle(cornerRadius: 28, style: .continuous)
             .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)))
+    }
+}
+
+
+/// The circle's posts for one prayer as a single card: who / when / where on
+/// top, one large square photo, the caption, then dots and the next and
+/// previous person by name. Swipe the photo or tap its left / right half to
+/// move; the corner button opens the full-screen viewer.
+struct PrayedCarousel: View {
+    let entries: [GridEntry]
+    let onEnlarge: (GridEntry) -> Void
+    /// What the header and the next / previous buttons call an entry, and
+    /// the emoji in its avatar. Default: the friend. Journey's day page
+    /// passes the PRAYER instead, since every photo there is yours.
+    var name: ((GridEntry) -> String)? = nil
+    var emoji: ((GridEntry) -> String)? = nil
+    /// Something to put in the photo's top-right corner (Journey: the star).
+    var accessory: ((GridEntry) -> AnyView)? = nil
+
+    private func nameOf(_ e: GridEntry) -> String { name?(e) ?? e.member.name }
+
+    @State private var index = 0
+    @State private var position: Int? = 0
+
+    private var current: Int { min(index, entries.count - 1) }
+    private var entry: GridEntry { entries[current] }
+    private var many: Bool { entries.count > 1 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            GeometryReader { geo in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(entries.indices, id: \.self) { i in
+                            StoryPhoto(entry: entries[i])
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .overlay(alignment: .bottom) { captionOverlay(entries[i]) }
+                                .overlay(alignment: .topTrailing) { accessory?(entries[i]) }
+                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                .contentShape(Rectangle())
+                                // Tap the left / right half to step, like a
+                                // story; on the photo itself so swipes still
+                                // reach the scroll view.
+                                .onTapGesture { loc in
+                                    guard many else { return }
+                                    step(loc.x < geo.size.width / 2 ? -1 : 1)
+                                }
+                                .id(i)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: $position)
+                .scrollDisabled(!many)
+                .onScrollGeometryChange(for: Int.self) { g in
+                    guard g.containerSize.width > 0 else { return 0 }
+                    return Int((g.contentOffset.x / g.containerSize.width).rounded())
+                } action: { _, page in
+                    let p = min(max(page, 0), entries.count - 1)
+                    guard p != index else { return }
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(.easeInOut(duration: 0.22)) { index = p }
+                }
+            }
+            // Tall, like the full-screen viewer (2026-11-26): the large
+            // view IS the feed, so there is no expand button to find.
+            .aspectRatio(3.0 / 4.0, contentMode: .fit)
+            .background(GeometryReader { g in
+                Color.clear.preference(key: CarouselFramesKey.self, value: [g.frame(in: .global)])
+            })
+            if many { pager }
+        }
+        .onChange(of: entries.count) { _, n in
+            if index >= n { index = max(0, n - 1); position = index }
+        }
+    }
+
+    /// The caption ON the photo, story-style (2026-11-26): white over a soft
+    /// dark fade at the bottom, up to four lines. It rides with its own
+    /// photo as you swipe, and the card stays one height for every post.
+    @ViewBuilder
+    private func captionOverlay(_ e: GridEntry) -> some View {
+        if let caption = e.caption, !caption.isEmpty {
+            Text(caption)
+                .font(Theme.sans(16, .semibold))
+                .foregroundStyle(.white)
+                // Four lines hold the server's full 140 at this size, so a
+                // caption is never cut off with "…".
+                .lineLimit(4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.top, 48)
+                .padding(.bottom, 16)
+                .background(LinearGradient(colors: [.black.opacity(0), .black.opacity(0.55)],
+                                           startPoint: .top, endPoint: .bottom))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Text(emoji?(entry) ?? entry.member.emoji)
+                .font(.system(size: 19))
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(Theme.surface))
+                .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(nameOf(entry))
+                    .font(Theme.sans(16, .heavy))
+                    .foregroundStyle(Theme.inkDeep)
+                HStack(spacing: 6) {
+                    if case .posted(_, _, let at) = entry.state {
+                        Text(HomeTimeFormat.clock(at))
+                    }
+                    if let place = entry.placeLabel { Text(place) }
+                }
+                .font(Theme.sans(12.5, .semibold))
+                .foregroundStyle(Theme.inkMuted)
+                .lineLimit(1)
+            }
+            .contentTransition(.opacity)
+            // No "2 of 2" here (2026-11-26): it read as a repeat of the
+            // section's "2 of 2 prayed", and the dots already say where you are.
+            Spacer(minLength: 4)
+        }
+    }
+
+    /// Dots for "there's more", and WHO is either side.
+    private var pager: some View {
+        HStack {
+            pagerButton(name: current > 0 ? nameOf(entries[current - 1]) : nil,
+                        leading: true) { step(-1) }
+            Spacer()
+            HStack(spacing: 5) {
+                ForEach(entries.indices, id: \.self) { i in
+                    Capsule()
+                        .fill(i == current ? Theme.green : Theme.greenSoft)
+                        .frame(width: i == current ? 16 : 6, height: 6)
+                }
+            }
+            .animation(Theme.spring, value: current)
+            Spacer()
+            pagerButton(name: current < entries.count - 1 ? nameOf(entries[current + 1]) : nil,
+                        leading: false) { step(1) }
+        }
+    }
+
+    private func pagerButton(name: String?, leading: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if leading { Image(systemName: "chevron.left") }
+                Text(name ?? "").lineLimit(1)
+                if !leading { Image(systemName: "chevron.right") }
+            }
+            .font(Theme.sans(13, .bold))
+            .foregroundStyle(Theme.inkDeep)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(Capsule().fill(Theme.bg))
+            .contentTransition(.opacity)
+        }
+        .buttonStyle(.pressable)
+        .opacity(name == nil ? 0 : 1)
+        .animation(.easeInOut(duration: 0.22), value: name)
+        .disabled(name == nil)
+        .frame(maxWidth: 120, alignment: leading ? .leading : .trailing)
+    }
+
+    private func step(_ delta: Int) {
+        let next = current + delta
+        guard entries.indices.contains(next) else { return }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) { position = next }
+    }
+}
+
+struct CarouselFramesKey: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+/// A friend who made it up or didn't log it: one line, no photo.
+struct QuietFeedRow: View {
+    let entry: GridEntry
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(entry.member.emoji)
+                .font(.system(size: 17))
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(Theme.bg))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(entry.member.name)
+                    .font(Theme.sans(15, .bold))
+                    .foregroundStyle(Theme.inkDeep)
+                Text(subtitle)
+                    .font(Theme.sans(12.5, .semibold))
+                    .foregroundStyle(Theme.inkMuted)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var subtitle: String {
+        switch entry.state {
+        case .qada(let at): return "Made it up at \(HomeTimeFormat.clock(at)) 💙"
+        default: return "Didn't log it"
+        }
+    }
+}
+
+
+// MARK: - Live XP stages
+
+/// The window's four XP stages side by side. Passed stages grey out, later
+/// ones wait faded, and the current one DRAINS in real time (30fps, not a
+/// once-a-second jump) with a glowing edge — a countdown you can see.
+struct StageBar: View {
+    let window: PrayerWindow
+    let tier: LogTier
+
+    private static let stages: [LogTier] = [.onTime, .prayed, .lastCall, .closeCall]
+
+    private var current: Int { Self.stages.firstIndex(of: tier) ?? 3 }
+    private var next: LogTier? {
+        Self.stages.indices.contains(current + 1) ? Self.stages[current + 1] : nil
+    }
+
+    /// ONE bar for the stage you're in (2026-11-26): full when the stage
+    /// starts, draining as its time runs out — read like a battery. Gold,
+    /// turning amber in the last ten minutes. The full four-stage breakdown
+    /// lives in "How scoring works".
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let quarter = window.end.timeIntervalSince(window.start) / 4
+            let stageEnd = window.start.addingTimeInterval(quarter * Double(current + 1))
+            let secondsLeft = max(0, stageEnd.timeIntervalSince(ctx.date))
+            let left = quarter > 0 ? min(1, secondsLeft / quarter) : 0
+            let urgent = secondsLeft < 10 * 60
+            let fill = urgent ? Theme.amber : Theme.gold
+            VStack(spacing: 6) {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color(hex: 0x7A5600).opacity(0.12))
+                        Capsule()
+                            .fill(fill)
+                            .frame(width: max(8, geo.size.width * left))
+                            .animation(.linear(duration: 1), value: left)
+                    }
+                }
+                .frame(height: 10)
+                // Both ends of the bar, labelled (restored 2026-11-27: without
+                // "now" the bar read as unexplained). In the last part, what
+                // comes next is a same-day make-up.
+                HStack {
+                    Text("+\(tier.xp) now")
+                        .font(Theme.sans(12, .heavy))
+                        .foregroundStyle(Color(hex: 0x7A5600))
+                    Spacer()
+                    Text(next.map { "+\($0.xp) next" } ?? "then +\(LogTier.qada.xp) as a make-up")
+                        .font(Theme.sans(12, .semibold))
+                        .foregroundStyle(Color(hex: 0x7A5600).opacity(0.6))
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("+\(tier.xp) XP now")
+    }
+}
+
+/// A slow breathing green glow behind the Post button, shown only when the
+/// XP is about to drop.
+struct UrgentGlow: View {
+    var body: some View {
+        TimelineView(.animation) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            let phase = (sin(t * 2 * .pi / 2.4) + 1) / 2   // 0…1, 2.4s breath
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Theme.green)
+                .blur(radius: 10 + 8 * phase)
+                .opacity(0.25 + 0.35 * phase)
+                .scaleEffect(1 + 0.03 * phase)
+        }
+    }
+}
+
+
+
+/// Everyone still to pray this prayer, one row each: who, how long it's been,
+/// and a small Nudge on the right that becomes a quiet "Sent" once used.
+struct WaitingCard: View {
+    let entries: [GridEntry]
+    let page: TodayPage
+    let nudgeAllowed: Bool
+
+    @EnvironmentObject private var state: AppState
+    @Environment(\.appNow) private var now
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Still to pray")
+                    .font(Theme.sans(14, .bold))
+                    .foregroundStyle(Theme.inkDeep)
+                Spacer()
+                Text(sinceOpen)
+                    .font(Theme.sans(12, .semibold))
+                    .foregroundStyle(Theme.inkMuted)
+            }
+            .padding(.bottom, 6)
+            ForEach(Array(entries.enumerated()), id: \.element.id) { i, entry in
+                if i > 0 { Divider().padding(.leading, 48) }
+                row(entry)
+            }
+            if nudgeAllowed {
+                Text("A nudge sends them a gentle reminder.")
+                    .font(Theme.sans(11.5, .semibold))
+                    .foregroundStyle(Theme.inkMuted)
+                    .padding(.top, 8)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardStyle()
+    }
+
+    private func row(_ entry: GridEntry) -> some View {
+        let sent = state.nudgesSent.contains(state.nudgeKey(member: entry.member,
+                                                           prayer: page.prayer,
+                                                           dayKey: page.dayKey))
+        return HStack(spacing: 12) {
+            Text(entry.member.emoji)
+                .font(.system(size: 20))
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(Theme.bg))
+            Text(entry.member.name)
+                .font(Theme.sans(15, .semibold))
+                .foregroundStyle(Theme.inkDeep)
+            Spacer(minLength: 8)
+            if nudgeAllowed {
+                let key = state.nudgeKey(member: entry.member, prayer: page.prayer, dayKey: page.dayKey)
+                if sent {
+                    Label("Sent", systemImage: "paperplane.fill")
+                        .font(Theme.sans(12.5, .semibold))
+                        .foregroundStyle(Theme.inkMuted)
+                } else if state.pendingNudgeKeys.contains(key) {
+                    // The grace window: nothing has gone out yet.
+                    Button {
+                        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                        withAnimation(Theme.spring) {
+                            state.undoNudge(member: entry.member, prayer: page.prayer, dayKey: page.dayKey)
+                        }
+                    } label: {
+                        // One word and a small ring that runs out with the
+                        // grace window — no "Sending…" text (2026-11-26).
+                        HStack(spacing: 7) {
+                            UndoCountdownRing(seconds: AppState.nudgeGraceSeconds)
+                                .frame(width: 14, height: 14)
+                            Text("Undo")
+                                .font(Theme.sans(13, .bold))
+                                .foregroundStyle(Theme.green)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Capsule().strokeBorder(Theme.green.opacity(0.5), lineWidth: 1.5))
+                    }
+                    .buttonStyle(.pressable)
+                    .transition(.opacity)
+                } else {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        withAnimation(Theme.spring) {
+                            state.queueNudge(to: entry.member, prayer: page.prayer, dayKey: page.dayKey)
+                        }
+                    } label: {
+                        Text("👋 Nudge")
+                            .font(Theme.sans(13, .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(Theme.green))
+                    }
+                    .buttonStyle(.pressable)
+                    .accessibilityLabel("Nudge \(entry.member.name)")
+                }
+            }
+        }
+        .padding(.vertical, 8)
+    }
+
+    private var sinceOpen: String {
+        guard let start = page.start, now > start else { return "" }
+        let m = Int(now.timeIntervalSince(start) / 60)
+        return m < 60 ? "\(m)m into \(page.title)" : "\(m / 60)h \(m % 60)m into \(page.title)"
+    }
+}
+
+
+
+/// A ring that empties over `seconds` once shown — the undo window, visible.
+struct UndoCountdownRing: View {
+    let seconds: Double
+    @State private var left: CGFloat = 1
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Theme.greenSoft, lineWidth: 2.5)
+            Circle()
+                .trim(from: 0, to: left)
+                .stroke(Theme.green, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .onAppear {
+            withAnimation(.linear(duration: seconds)) { left = 0 }
+        }
     }
 }

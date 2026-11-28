@@ -80,6 +80,14 @@ enum SharedBackend {
     /// a sheet, so handing over is a URL.
     static let urlScheme: String = "salahbuddy"
 
+    /// `salahbuddy://today` — the widget's "Post" pill. Today opens on the live
+    /// prayer, whose card is the camera, so the link needs no parameters.
+    static let todayDeepLink = URL(string: "\(urlScheme)://today")!
+
+    static func isTodayDeepLink(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == urlScheme && url.host?.lowercased() == "today"
+    }
+
     /// `salahbuddy://nudge?member=…&prayer=…&dayKey=…`
     ///
     /// The parameters are what the Today screen needs to put the person in

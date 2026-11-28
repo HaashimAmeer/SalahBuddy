@@ -185,6 +185,17 @@ struct RemoteCircleDataSource: CircleDataSource {
         return RemoteCircleDataSource.nonEmpty(post.caption)
     }
 
+    func spot(forMember id: String, prayer: Prayer, dayKey: String,
+              window: PrayerWindow?, asOf now: Date) -> (latitude: Double, longitude: Double)? {
+        guard let userID = userID(forMember: id),
+              let post = snapshot.post(userID: userID, dayKey: dayKey, prayer: prayer,
+                                       asOf: now),
+              post.tier.isInWindow,
+              post.placeKind == .masjid || post.placeKind == .onTheGo,
+              let lat = post.placeLat, let lng = post.placeLng else { return nil }
+        return (lat, lng)
+    }
+
     /// Treats an empty string as absent — a column that came back "" must not
     /// render as a blank pill or a path to nowhere.
     private static func nonEmpty(_ raw: String?) -> String? {

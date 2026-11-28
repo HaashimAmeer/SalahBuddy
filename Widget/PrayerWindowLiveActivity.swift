@@ -162,18 +162,15 @@ private struct LockScreenActivityView: View {
         }
     }
 
-    /// The hero: how long is left.
+    /// The hero: how long is left — "29 minutes", "5 hours, 41 minutes".
     ///
-    /// **No `minimumScaleFactor` here, deliberately.** This text re-renders
-    /// every second, and a scale factor is recomputed on each render — so a
-    /// countdown that is even slightly too wide visibly resizes once a second.
-    /// That is what "tweaking" looked like on device. The font is sized so the
-    /// longest string the system can produce (`H:MM:SS`, for a five-hour Isha)
-    /// fits outright, which is the only stable answer.
+    /// Minute precision (see `CountdownText`), so it re-renders once a minute
+    /// and its scale factor cannot make it visibly resize every second, which
+    /// is what the old seconds timer did on device.
     private var countdownRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             CountdownText(endsAt: attributes.endsAtDate)
-                .font(Theme.sans(30, .bold))
+                .font(Theme.sans(26, .bold))
                 .foregroundStyle(WidgetTheme.ink)
                 .monospacedDigit()
                 .lineLimit(1)
@@ -221,25 +218,32 @@ private struct StandingChip: View {
 
 // MARK: - Pieces
 
-/// The countdown, rendered by the SYSTEM.
+/// The countdown, rendered by the SYSTEM, to the MINUTE.
 ///
-/// `Text(timerInterval:)` is what makes "2h 14m left" tick on a Lock Screen the
-/// app is not running behind. A `Date`-formatted string would be frozen at the
-/// instant the content state was last set, which on the push path is whenever a
-/// friend last prayed — so the window would appear to stop counting down
-/// between posts.
+/// A system-rendered format is what keeps it moving on a Lock Screen the app
+/// is not running behind — a `Date`-formatted string would freeze at the last
+/// content update. But it used to be `Text(timerInterval:)`, a seconds timer,
+/// and iOS dashes the seconds out on the Lock Screen whenever it is updating
+/// at low frequency: the card read "29:--", which looks broken (seen on the
+/// Simulator, 2026-11-26). Minute precision says the same thing a person
+/// needs ("29 minutes"), is never dashed, and re-renders once a minute rather
+/// than every second — which is also why a scale factor is safe here again.
 ///
-/// The interval is clamped to start no later than it ends, because a window
-/// that has already closed (a push that arrived late, a clock that moved) would
-/// otherwise be an interval running backwards.
+/// The interval is clamped: a window that has already closed (a late push, a
+/// clock that moved) would otherwise be an interval running backwards.
 private struct CountdownText: View {
     let endsAt: Date
 
     var body: some View {
         let now = Date()
         if endsAt > now {
-            Text(timerInterval: now ... endsAt, countsDown: true)
+            Text(.currentDate, format: .timer(countingDownIn: now..<endsAt,
+                                              showsHours: true,
+                                              maxFieldCount: 2,
+                                              maxPrecision: .seconds(60)))
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
         } else {
             Text("window closed")
         }

@@ -143,6 +143,14 @@ struct PostConfirmView: View {
     @State private var jamaat = false
     @State private var place: PlaceTag?
     @State private var autoSuggested = false
+    @State private var addingPlace = false
+    @State private var addedPlaceName: String?
+    /// The saved place being edited from a long-press, if any.
+    @State private var editingPlace: SavedPlace?
+    /// The kind a "Set where your home is" long-press opened the form for.
+    @State private var newPlaceKind: PlaceTag = .onTheGo
+    /// A named saved place picked from the chips ("Masjid Al-Noor").
+    @State private var chosenPlaceName: String?
     /// v5: optional, one line. Normalized (and capped) by `AppState` on the
     /// way into the log, so what is typed here is never what gets refused.
     @State private var caption = ""
@@ -151,6 +159,8 @@ struct PostConfirmView: View {
     /// Reverse-geocoded spot name, only attached for the "On the go" tag and
     /// only when the device location actually resolved one.
     private var resolvedPlaceName: String? {
+        // A named saved place the person picked wins ("Masjid Al-Noor").
+        if place != nil, let chosenPlaceName, !chosenPlaceName.isEmpty { return chosenPlaceName }
         guard place == .onTheGo else { return nil }
         return state.location.placeName
     }
@@ -167,8 +177,6 @@ struct PostConfirmView: View {
                 placePicker
 
                 captionField
-
-                PotentialXPLine(prayer: prayer, combinedLead: combinedLead, jamaat: jamaat)
 
                 // v4.1: sits directly under the XP line because it is that line
                 // that expires. Renders nothing at all until the window is
@@ -188,7 +196,7 @@ struct PostConfirmView: View {
                         .foregroundStyle(Theme.inkMuted)
                         .underline()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
             .padding(.horizontal, 20)
             .padding(.top, 18)
@@ -219,7 +227,7 @@ struct PostConfirmView: View {
                     .font(.system(size: 26, weight: .semibold))
                     .foregroundStyle(Theme.inkMuted.opacity(0.5))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
         }
     }
 
@@ -230,6 +238,12 @@ struct PostConfirmView: View {
             .frame(maxWidth: .infinity)
             .frame(height: 330)
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            // 2026-11-27: the XP rides on the photo, the way the posted card
+            // shows it, so the preview reads like what the circle will see.
+            .overlay(alignment: .bottomLeading) {
+                PotentialXPLine(prayer: prayer, combinedLead: combinedLead, jamaat: jamaat)
+                    .padding(12)
+            }
             .shadow(color: .black.opacity(0.05), radius: 10, x: 0, y: 2)
     }
 
@@ -272,7 +286,7 @@ struct PostConfirmView: View {
                     .strokeBorder(jamaat ? Theme.green : Theme.mist.opacity(0.5), lineWidth: 1.5)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .animation(Theme.spring, value: jamaat)
     }
 
@@ -281,17 +295,45 @@ struct PostConfirmView: View {
             Text("Where did you pray? (optional)")
                 .font(Theme.sans(13, .semibold))
                 .foregroundStyle(Theme.inkMuted)
-            HStack(spacing: 8) {
-                ForEach(PlaceTag.allCases) { tag in
-                    placeChip(tag)
-                }
+            if addingPlace {
+                // A place by hand — an address, or right here — tagged and
+                // named, then selected for this post (2026-11-26).
+                AddPlaceForm(initialTag: newPlaceKind, editing: editingPlace, onDone: { saved in
+                    withAnimation(Theme.spring) {
+                        place = saved.tag
+                        chosenPlaceName = saved.name
+                        addedPlaceName = saved.displayName
+                        autoSuggested = false
+                        addingPlace = false
+                        editingPlace = nil
+                        newPlaceKind = .onTheGo
+                    }
+                }, onCancel: {
+                    withAnimation(Theme.spring) { addingPlace = false; editingPlace = nil; newPlaceKind = .onTheGo }
+                })
+                .id("\(editingPlace?.id.uuidString ?? "")|\(newPlaceKind.rawValue)")
+                .transition(.opacity)
+            } else {
+            PlaceChipsRow(place: $place, placeName: $chosenPlaceName,
+                          onAddPlace: { withAnimation(Theme.spring) { addingPlace = true } },
+                          onPick: { autoSuggested = false; addedPlaceName = nil },
+                          onEditPlace: { p in
+                              withAnimation(Theme.spring) { editingPlace = p; addingPlace = true }
+                          },
+                          onAddPlaceOfKind: { kind in
+                              withAnimation(Theme.spring) { newPlaceKind = kind; addingPlace = true }
+                          },
+                          selectedBadge: addedPlaceName != nil ? "Saved"
+                              : (autoSuggested ? "Nearby" : nil))
+            .task(id: addedPlaceName) {
+                // The badge is the confirmation; it goes after a beat.
+                guard addedPlaceName != nil else { return }
+                try? await Task.sleep(for: .seconds(2.2))
+                withAnimation(Theme.spring) { addedPlaceName = nil }
             }
-            if autoSuggested, let place {
-                Text("Looks like you're near your \(place.displayName.lowercased()) — tap to change.")
-                    .font(Theme.sans(12, .semibold))
-                    .foregroundStyle(Theme.green)
-                    .transition(.opacity)
-            } else if let place, place != .onTheGo, state.location.deviceCoordinate != nil,
+            }
+            // "Near your home" is the tile's own Nearby badge (2026-11-27).
+            if !autoSuggested, !addingPlace, let place, place != .onTheGo, state.location.deviceCoordinate != nil,
                       !state.savedPlaceTags.contains(place) {
                 Text("We'll remember this spot as your \(place.displayName.lowercased()) and suggest it next time.")
                     .font(Theme.sans(12, .semibold))
@@ -375,7 +417,7 @@ struct PostConfirmView: View {
             )
             .foregroundStyle(selected ? Theme.inkDeep : Theme.inkMuted)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 }
 
@@ -409,10 +451,20 @@ private struct PotentialXPLine: View {
     var body: some View {
         if let outlook = state.postOutlook(prayer: prayer, combinedLead: combinedLead, at: now),
            outlook.tier.isInWindow {
-            Text("+\(outlook.xp(jamaat: jamaat)) XP — \(jamaat ? "Jamaat 🕌" : outlook.tier.label)")
-                .font(Theme.sans(15, .bold))
-                .foregroundStyle(Theme.gold)
-                .animation(Theme.spring, value: jamaat)
+            HStack(spacing: 6) {
+                Text("+\(outlook.xp(jamaat: jamaat)) XP")
+                    .font(Theme.sans(15, .heavy))
+                    .foregroundStyle(Theme.green)
+                    .contentTransition(.numericText())
+                Text(jamaat ? "Jamaat 🕌" : outlook.tier.label)
+                    .font(Theme.sans(13, .bold))
+                    .foregroundStyle(Theme.inkDeep)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(.white.opacity(0.94)))
+            .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+            .animation(Theme.spring, value: jamaat)
         }
     }
 }
