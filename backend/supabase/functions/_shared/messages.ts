@@ -36,6 +36,18 @@ export function postAlert(opts: {
   };
 }
 
+/// "Say salam" (2026-11-27): a circle-mate welcoming someone who just joined.
+export function salamAlert(opts: {
+  name: string | null | undefined;
+  circleName: string | null | undefined;
+}): Alert {
+  const circle = opts.circleName?.trim();
+  return {
+    title: `${displayName(opts.name)} says salam 👋`,
+    body: circle ? `Welcome to ${circle} 🌙` : "Welcome to the circle 🌙",
+  };
+}
+
 export function joinAlert(opts: { name: string | null | undefined }): Alert {
   return {
     title: `${displayName(opts.name)} joined your circle 🎉`,

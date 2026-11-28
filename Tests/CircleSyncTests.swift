@@ -85,10 +85,17 @@ final class CircleSyncTests: XCTestCase {
                       tier: LogTier = .onTime, dayKey: String? = nil,
                       jamaat: Bool = false, placeLabel: String? = nil,
                       photoPath: String? = nil) -> RemotePost {
-        RemotePost(id: id ?? postID, userID: user ?? userA, circleID: circleID,
-                   dayKey: dayKey ?? monday, prayer: prayer, tier: tier,
-                   loggedAt: stamp(0), jamaat: jamaat, placeLabel: placeLabel,
-                   photoPath: photoPath, travelCombined: false)
+        let day = dayKey ?? monday
+        // A make-up is stamped on its own day: since 2026-11-26 only a
+        // make-up logged on the day it belongs to earns XP, and `stamp(0)`
+        // falls eleven days BEFORE the fixtures' Monday.
+        let loggedAt: Date = tier == .qada
+            ? (AppClock.date(fromDayKey: day) ?? stamp(0)).addingTimeInterval(12 * 3600)
+            : stamp(0)
+        return RemotePost(id: id ?? postID, userID: user ?? userA, circleID: circleID,
+                          dayKey: day, prayer: prayer, tier: tier,
+                          loggedAt: loggedAt, jamaat: jamaat, placeLabel: placeLabel,
+                          photoPath: photoPath, travelCombined: false)
     }
 
     // MARK: - Wire format
@@ -277,23 +284,33 @@ final class CircleSyncTests: XCTestCase {
                                loggedAt: loggedAt)
         let local: Int = GameEngine.lateEditXP(dayKey: monday,
                                                todayKey: AppClock.dayKey(for: loggedAt),
-                                               calendar: cal)
+                                               prayer: .fajr, calendar: cal)
         XCTAssertEqual(local, 0, "six days late earns nothing locally")
         XCTAssertEqual(stale.asPrayerLog().xp, local)
     }
 
-    func testAFreshMakeUpStillScoresQadaXP() {
-        // Inside the grace window: logged the next day, for yesterday.
+    /// 2026-11-26: a make-up logged the day AFTER is still after the fact —
+    /// 0, like "forgot to log". (Was 5 inside a 2-day grace, which paid the
+    /// less flattering claim more than the honest one.)
+    func testAMakeUpLoggedTheNextDayEarnsNothing() {
         let loggedAt: Date = date(2026, 6, 9, 20, 0)
-        let fresh = RemotePost(id: postID, userID: userA, circleID: circleID,
-                               dayKey: monday, prayer: .fajr, tier: .qada,
-                               loggedAt: loggedAt)
-        XCTAssertEqual(fresh.asPrayerLog().xp, LogTier.qada.xp)
+        let nextDay = RemotePost(id: postID, userID: userA, circleID: circleID,
+                                 dayKey: monday, prayer: .fajr, tier: .qada,
+                                 loggedAt: loggedAt)
+        XCTAssertEqual(nextDay.asPrayerLog().xp, 0)
+    }
+
+    /// Made up and logged on its own day still pays.
+    func testASameDayMakeUpScoresQadaXP() {
+        let loggedAt: Date = date(2026, 6, 8, 20, 0)
+        let sameDay = RemotePost(id: postID, userID: userA, circleID: circleID,
+                                 dayKey: monday, prayer: .fajr, tier: .qada,
+                                 loggedAt: loggedAt)
+        XCTAssertEqual(sameDay.asPrayerLog().xp, LogTier.qada.xp)
     }
 
     /// The isha-after-midnight case: yesterday's `day_key`, this morning's
-    /// `logged_at`. Comfortably inside the grace, exactly as the local path
-    /// scores it.
+    /// `logged_at`. Still its own night, exactly as the local path scores it.
     func testAPostMidnightQadaIsStillWorthFive() {
         let loggedAt: Date = date(2026, 6, 9, 1, 15)
         let overnight = RemotePost(id: postID, userID: userA, circleID: circleID,

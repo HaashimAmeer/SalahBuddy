@@ -1202,3 +1202,66 @@ public and permanent; reading what a report *says* is a human at a terminal.
       the evidence window is the ~30-day retention clock.
 - [ ] **Cross-timezone circles.** Accepted soft spot today. If circles stop
       being same-city, `day_key` has to grow a timezone story.
+
+## Remote config (`app_config`, 20261127000100)
+
+Content and switches that can change without shipping a build. One row per
+key, JSON value, edited from the Supabase dashboard (SQL editor or table
+editor) — clients can only read it. Readable WITHOUT a session (solo users
+need corrected content too), so never put anything private here, and never
+anything that changes scoring: every phone scores every friend's posts itself,
+so a remotely tuned XP value would split the circle's scoreboard.
+
+The app (`Sources/Core/Sync/RemoteConfig.swift`) fetches it at launch and on
+every return to the foreground, caches it in `remote_config.json`, and falls
+back to what is compiled in whenever a key is missing or malformed. Set
+`min_build` to the lowest CFBundleVersion a value is meant for.
+
+| key | value | effect |
+|---|---|---|
+| `features` | `{"liveActivities": false, "placesMap": false}` | Switch a feature off. Missing keys mean on. |
+| `announcement` | `{"title": "Ramadan Mubarak", "text": "🌙 Set your suhoor alarm", "until": "2027-03-20"}` | A dismissible card at the top of Today, through `until` (inclusive). `title` is optional; a leading emoji becomes the card's badge. |
+| `beta_notes` | `"Say salam is in 👋 — try it when a friend joins."` or `{"text": "…"}` | "What's new" on the TestFlight Beta card in Settings. Use `min_build` to aim it at one build. |
+| `adhkar.morning`, `adhkar.evening` | `[{"id","arabic","translit","meaning","count"}]` | Replaces that set's list. Keep ids stable — progress is keyed by id. |
+| `good_deeds` | `[{"id","emoji","title","arabic"}]` | Replaces the daily good-deeds list. |
+
+```sql
+insert into public.app_config (key, value)
+values ('announcement', '{"text": "Ramadan Mubarak 🌙", "until": "2027-03-20"}')
+on conflict (key) do update set value = excluded.value;
+```
+
+## Post locations (`place_lat` / `place_lng`, 20261127000200)
+
+The Circle map. Two decimal places (~1 km), enforced by the column type
+(`numeric(_, 2)` rounds whatever arrives), and only on masjid / on-the-go
+posts (`posts_place_coordinates_shape`). The exact spot stays on the poster's
+phone (`PrayerLog.latitude/longitude`) and is used only for their own Journey
+map.
+
+## Journey backup (`journey_state` / `journey_logs`, 20261127000300)
+
+A signed-in person's own history, so a reinstall or a new phone restores it.
+On by default once signed in; Settings → Account → "Back up my journey" turns
+it off, which deletes both tables' rows for that user (and the iCloud photos).
+
+| Table | One row per | Holds |
+|---|---|---|
+| `journey_state` | person | `profile` + `settings` — the app's own JSON (XP, streaks, badges, breaks incl. reasons, saved places, preferences) |
+| `journey_logs` | prayer log | `data` — one `PrayerLog` as JSON |
+
+- **Owner-only.** RLS `user_id = auth.uid()` for every verb; no circle surface reads these. `updated_at` is the server's (touch trigger, not writable — test 12 pins it).
+- **Opaque to the server.** Scoring stays in `GameEngine` on the phone; circle scoreboards read `posts`, never these, so a hand-edited row changes nobody else's view.
+- **Size-capped** by CHECK (8 KB a log, 256 KB the state row).
+- **`delete_account()`** deletes both (redefined in this migration, keeping 20260828000200's `live_activity_tokens` line).
+- Client: `Sources/Core/Sync/JourneyBackup.swift`. A fresh install never uploads before it has checked the account for an existing backup, and only deletes remote logs its own ledger says it uploaded.
+
+### Photos: the person's own iCloud, not this backend
+
+Own prayer photos go to the CloudKit **private** database of container
+`iCloud.org.amacvoters.salahbuddymock` (record type `PrayerPhoto`, record name
+= photo filename, field `photo` = CKAsset). Client: `PhotoCloudBackup.swift`.
+The schema is created automatically in the **Development** environment by the
+first upload from a dev build; before an App Store release it must be
+**deployed to Production** in the CloudKit Console, or production builds will
+fail to save.

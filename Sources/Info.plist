@@ -53,6 +53,10 @@
 	<string>SalahBuddy lets you pick a photo from your library for your prayer post.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>UIAppFonts</key>
+	<array>
+		<string>NotoNaskhArabic.ttf</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>

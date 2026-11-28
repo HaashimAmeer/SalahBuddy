@@ -100,12 +100,24 @@ extension AppState {
     /// the missed-XP arithmetic (see `beforeJoiningOnly` and
     /// `GameEngine.missedOutXP`), not whether the action exists.
     var makeUpPrayers: [Prayer] {
-        Prayer.allCases.filter {
+        // Memoised for the current SECOND and the current logs (2026-11-26):
+        // every Today chip asks this, on every frame of a page switch, and
+        // each ask ran the full status check for all five prayers — the
+        // single biggest app-side cost in a profile of switching prayers.
+        let key = MakeUpCache.Key(second: Int(AppClock.now.timeIntervalSince1970),
+                                  logCount: logs.count,
+                                  lastLogID: logs.last?.id,
+                                  excused: profile.excusedDayKeys.count,
+                                  scheduleDay: todaySchedule?.dayKey)
+        if let hit = MakeUpCache.shared.value(for: key) { return hit }
+        let computed = Prayer.allCases.filter {
             switch status(of: $0) {
             case .missedWindow, .beforeJoining: return true
             default: return false
             }
         }
+        MakeUpCache.shared.store(computed, for: key)
+        return computed
     }
 
     /// Every make-up candidate predates the account — i.e. this is day one and
@@ -130,6 +142,11 @@ enum TodayPageStatus: Equatable {
     /// The window passed with nothing logged. `canMakeUp` mirrors the make-up
     /// section's own candidates (today only), so the two never disagree.
     case missed(canMakeUp: Bool)
+    /// The window closed before this install existed. Not a miss — somebody
+    /// opening the app at 5 PM was shown "Fajr · Missed, Dhuhr · Missed, Asr ·
+    /// Missed" as their very first screen. `AppState.status(of:)` has drawn
+    /// this line since v4 (`.beforeJoining`); the v5 pager dropped it.
+    case beforeJoining(canMakeUp: Bool)
     case excused
 }
 
@@ -157,6 +174,7 @@ extension AppState {
         let canMakeUp = page.dayKey == todayKey
             && (candidates.contains(page.prayer)
                 || page.combinedWith.map(candidates.contains) == true)
+        if page.end <= profile.joinedAt { return .beforeJoining(canMakeUp: canMakeUp) }
         return .missed(canMakeUp: canMakeUp)
     }
 
@@ -165,4 +183,24 @@ extension AppState {
     func pageTier(_ page: TodayPage) -> LogTier? {
         postOutlook(prayer: page.prayer, combinedLead: page.combinedWith != nil ? page.prayer : nil)?.tier
     }
+}
+
+
+/// One-entry memo for `AppState.makeUpPrayers`. The key includes the clock's
+/// current second, so a window boundary is never more than a second stale.
+@MainActor
+final class MakeUpCache {
+    struct Key: Equatable {
+        let second: Int
+        let logCount: Int
+        let lastLogID: UUID?
+        let excused: Int
+        let scheduleDay: String?
+    }
+    static let shared = MakeUpCache()
+    private var key: Key?
+    private var cached: [Prayer] = []
+
+    func value(for key: Key) -> [Prayer]? { self.key == key ? cached : nil }
+    func store(_ value: [Prayer], for key: Key) { self.key = key; cached = value }
 }

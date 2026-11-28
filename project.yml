@@ -41,6 +41,8 @@ targets:
       properties:
         UILaunchScreen: {}
         CFBundleIconName: AppIcon
+        # Bundled Arabic face (Sources/Fonts, SIL OFL) — see Theme.arabic.
+        UIAppFonts: [NotoNaskhArabic.ttf]
         # Derive the version from the build settings rather than letting
         # XcodeGen write its literal defaults ("1" / "1.0"). A literal here
         # WINS over CURRENT_PROJECT_VERSION at build time, which silently

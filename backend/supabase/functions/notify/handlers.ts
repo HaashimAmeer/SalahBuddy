@@ -62,6 +62,7 @@ import {
   type Alert,
   joinAlert,
   nudgeAlert,
+  salamAlert,
   postAlert,
 } from "../_shared/messages.ts";
 import {
@@ -110,6 +111,13 @@ export async function handle(req: Request): Promise<Response> {
       );
     case "join":
       return await notifyJoin(admin, { callerId, circleId, senderName });
+    case "salam":
+      return await notifySalam(
+        admin,
+        () => callerClient(req.headers.get("Authorization") ?? ""),
+        { callerId, circleId, senderName },
+        request.recipientId,
+      );
     case "nudge":
       return await notifyNudge(
         admin,
@@ -701,6 +709,48 @@ export async function notifyNudge(
       dayKey: request.dayKey,
       prayer: request.prayer,
     },
+  });
+}
+
+/// "Say salam" (2026-11-27). Recorded as the CALLER through record_salam —
+/// which checks the circle and makes it once per pair — then pushed to the one
+/// person, unfiltered, like a nudge.
+export async function notifySalam(
+  admin: Client,
+  callerClientFor: () => Client,
+  caller: Caller,
+  recipientId: string,
+): Promise<Response> {
+  if (recipientId === caller.callerId) {
+    return json({ ok: true, kind: "salam", sent: false, reason: "self_salam" });
+  }
+  const recipientCircle = await circleIdFor(admin, recipientId);
+  if (recipientCircle !== caller.circleId) {
+    return json({ ok: true, kind: "salam", sent: false, reason: "not_in_circle" });
+  }
+  const { data, error } = await callerClientFor().rpc("record_salam", {
+    p_recipient: recipientId,
+  });
+  if (error) throw new HttpError(500, "record_salam_failed", error.message);
+  if (data !== true) {
+    // Already greeted: same answer the app shows ("Sent"), and no second push.
+    return json({ ok: true, kind: "salam", sent: false, reason: "rate_limited" });
+  }
+  const { data: circle } = await admin.from("circles").select("name")
+    .eq("id", caller.circleId).maybeSingle();
+  const alert = salamAlert({
+    name: caller.senderName,
+    circleName: (circle as { name?: string } | null)?.name ?? null,
+  });
+  const devices = await devicesFor(admin, [recipientId]);
+  return await push(admin, devices, alert, {
+    kind: "salam",
+    threadId: `circle-${caller.circleId}`,
+    category: "CIRCLE_SALAM",
+    collapseId: `salam-${caller.callerId}-${recipientId}`,
+    expiration: expiresIn(JOIN_TTL_SECONDS),
+    countsPrivate: true,
+    data: { kind: "salam", circleId: caller.circleId, fromUserId: caller.callerId },
   });
 }
 

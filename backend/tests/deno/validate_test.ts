@@ -46,7 +46,7 @@ function expectHttpError(code: string, status: number, fn: () => unknown) {
 
 Deno.test("prayer kinds match the Swift Prayer rawValues", () => {
   assert.deepEqual([...PRAYERS], ["fajr", "dhuhr", "asr", "maghrib", "isha"]);
-  assert.deepEqual([...NOTIFY_KINDS], ["post", "join", "nudge"]);
+  assert.deepEqual([...NOTIFY_KINDS], ["post", "join", "nudge", "salam"]);
   assert.equal(prayerDisplayName("maghrib"), "Maghrib");
   assert.equal(isPrayerKind("Fajr"), false, "rawValues are lowercase");
   assert.equal(isPrayerKind("tahajjud"), false);
@@ -293,4 +293,10 @@ Deno.test("dayKeyWithinWindow bounds the nudge rate-limit key to the server cloc
   assert.equal(dayKeyWithinWindow("1000-01-02", now), false);
   assert.equal(dayKeyWithinWindow("2999-12-31", now), false);
   assert.equal(dayKeyWithinWindow("not-a-date", now), false);
+});
+
+Deno.test("salam: a recipient uuid, lower-cased", () => {
+  const r = parseNotifyRequest({ kind: "salam", recipientId: "0000000A-0000-0000-0000-000000000001" });
+  assert.deepEqual(r, { kind: "salam", recipientId: "0000000a-0000-0000-0000-000000000001" });
+  assert.throws(() => parseNotifyRequest({ kind: "salam", recipientId: "nope" }));
 });

@@ -101,6 +101,10 @@ final class CircleStack: ObservableObject {
     func start(host: AppState) async {
         guard !started else { return }
         started = true
+        // Remote config: in parallel with everything below, never waited on —
+        // the cached copy (or what's built in) is already in charge.
+        Task { await RemoteConfig.shared.refresh() }
+        Task { await Salams.shared.refresh() }
 
         circle.host = host
         // Apple hands over `fullName` on the FIRST authorization and never
@@ -108,6 +112,9 @@ final class CircleStack: ObservableObject {
         // name, and this is what makes the offer stick.
         auth.onDisplayName = { [weak host] name in
             host?.setName(name)
+        }
+        host.onIdentityChanged = { [weak self] in
+            Task { await self?.syncProfileIfNeeded() }
         }
 
         // v4 Phase C FIX: the sync engine's launch belongs in THIS sequence.
@@ -167,6 +174,8 @@ final class CircleStack: ObservableObject {
     /// Both halves are offline-safe: a pull that fails leaves the mirror
     /// exactly as it was, and a profile write that fails is retried next time.
     func handleForeground() async {
+        Task { await Salams.shared.refresh() }
+        Task { await RemoteConfig.shared.refresh() }
         if circle.snapshot.hasCircle {
             await circle.refresh()
         }

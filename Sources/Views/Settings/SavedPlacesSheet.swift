@@ -22,42 +22,69 @@ struct SavedPlacesSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var confirmingForgetAll = false
+    @State private var adding = false
 
     var body: some View {
-        NavigationStack {
+        // Pushed onto Settings' stack (2026-11-26), so no stack of its own and
+        // no close button — the back button is the way out.
             ZStack {
                 Theme.bg.ignoresSafeArea()
 
-                if state.settings.savedPlaces.isEmpty {
-                    emptyState
-                } else {
-                    ScrollView(showsIndicators: false) {
+                ScrollView(showsIndicators: false) {
                         VStack(spacing: 14) {
+                            addCard
+                            if state.settings.savedPlaces.isEmpty {
+                                emptyState.padding(.top, 30)
+                            }
                             ForEach(state.settings.savedPlaces) { place in
                                 PlaceCard(place: place)
                             }
-                            forgetAllRow
+                            if !state.settings.savedPlaces.isEmpty { forgetAllRow }
                         }
                         .padding(.horizontal, 20)
                         .padding(.top, 12)
                         .padding(.bottom, 28)
-                    }
                 }
             }
-            .navigationTitle("Saved places")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(Theme.inkMuted.opacity(0.5))
+            .pushedPage("Saved places")
+    }
+
+    // MARK: - Add
+
+    /// Add a place by hand (2026-11-26) — collapsed to one row until tapped.
+    private var addCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if adding {
+                Text("Add a place")
+                    .font(Theme.sans(17, .bold))
+                    .foregroundStyle(Theme.inkDeep)
+                AddPlaceForm(onDone: { _ in
+                    withAnimation(Theme.spring) { adding = false }
+                }, onCancel: {
+                    withAnimation(Theme.spring) { adding = false }
+                })
+            } else {
+                Button {
+                    withAnimation(Theme.spring) { adding = true }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 20))
+                            .foregroundStyle(Theme.green)
+                        Text("Add a place")
+                            .font(Theme.sans(16, .bold))
+                            .foregroundStyle(Theme.inkDeep)
+                        Spacer()
+                        Text("Home, masjid, work")
+                            .font(Theme.sans(12, .semibold))
+                            .foregroundStyle(Theme.inkMuted)
                     }
-                    .accessibilityLabel("Close")
                 }
+                .buttonStyle(.pressable)
             }
         }
+        .padding(16)
+        .cardStyle()
     }
 
     // MARK: - Empty
@@ -69,7 +96,7 @@ struct SavedPlacesSheet: View {
             Text("No places yet")
                 .font(Theme.sans(17, .bold))
                 .foregroundStyle(Theme.inkDeep)
-            Text("Tag a prayer as Home, Masjid or Work and the spot is remembered, so next time you pray nearby the tag is already picked.")
+            Text("Add one above, or tag a prayer as Home, Masjid or Work and the spot is remembered. Next time you pray nearby, the tag is already picked.")
                 .font(Theme.sans(13, .semibold))
                 .foregroundStyle(Theme.inkMuted)
                 .multilineTextAlignment(.center)
@@ -94,7 +121,7 @@ struct SavedPlacesSheet: View {
                     }
                     .font(Theme.sans(13, .bold))
                     .foregroundStyle(Theme.inkMuted)
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
 
                     Button("Forget all") {
                         state.clearSavedPlaces()
@@ -102,7 +129,7 @@ struct SavedPlacesSheet: View {
                     }
                     .font(Theme.sans(13, .bold))
                     .foregroundStyle(Theme.amber)
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 }
             } else {
                 Button("Forget all places") {
@@ -110,7 +137,7 @@ struct SavedPlacesSheet: View {
                 }
                 .font(Theme.sans(13, .bold))
                 .foregroundStyle(Theme.inkMuted)
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
         }
         .padding(.top, 6)
@@ -204,7 +231,7 @@ private struct PlaceCard: View {
             parts.append("praying here since "
                          + savedAt.formatted(.dateTime.month(.abbreviated).day().year()))
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     // MARK: Radius
@@ -229,7 +256,7 @@ private struct PlaceCard: View {
                     .font(Theme.sans(13, .bold))
                     .foregroundStyle(Theme.green)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
 
             Spacer()
 
@@ -239,21 +266,21 @@ private struct PlaceCard: View {
                 }
                 .font(Theme.sans(13, .bold))
                 .foregroundStyle(Theme.inkMuted)
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
 
                 Button("Forget") {
                     state.forgetPlace(id: place.id)
                 }
                 .font(Theme.sans(13, .bold))
                 .foregroundStyle(Theme.amber)
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             } else {
                 Button("Forget") {
                     withAnimation(Theme.spring) { confirmingForget = true }
                 }
                 .font(Theme.sans(13, .bold))
                 .foregroundStyle(Theme.inkMuted)
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
         }
     }

@@ -115,6 +115,9 @@ final class LiveActivityController {
     /// swallows its own failures. An activity that fails to start is a surface
     /// that is not there, which is exactly what the person had a second ago.
     func apply(snapshot: WidgetSnapshot?, now: Date) {
+        // Remote off-switch: no snapshot plans an `.end` for anything running
+        // and starts nothing new.
+        let snapshot = RemoteConfig.shared.isEnabled(.liveActivities) ? snapshot : nil
         // The plan is computed INSIDE the chained task, not here: computing it
         // now would read an `activity` that a still-running effect is about to
         // set, which is exactly the race that put two Maghribs on one Lock
@@ -139,7 +142,11 @@ final class LiveActivityController {
             case .end:
                 await self.end()
             case .restart(let attributes, let state):
-                await self.end()
+                // Immediately, not with the window-closed grace: the old
+                // activity is being REPLACED, and the grace left it on the Lock
+                // Screen for five minutes, still counting down, stacked over
+                // the new one (seen 2026-11-26 when the schedule moved city).
+                await self.end(immediately: true)
                 await self.start(attributes: attributes, state: state)
             }
         }
@@ -190,7 +197,7 @@ final class LiveActivityController {
             ActivityContent(state: state, staleDate: activity.attributes.endsAtDate))
     }
 
-    private func end() async {
+    private func end(immediately: Bool = false) async {
         updateTokenTask?.cancel()
         updateTokenTask = nil
         guard let activity else { return }
@@ -199,8 +206,9 @@ final class LiveActivityController {
         // somebody might glance down and want to see how the circle finished.
         // Five minutes, matching `LIVE_ACTIVITY_DISMISSAL_SECONDS` on the
         // server so a locally-ended and a push-ended activity behave the same.
-        await activity.end(nil, dismissalPolicy: .after(AppClock.now.addingTimeInterval(
-            LiveActivityController.dismissalDelay)))
+        await activity.end(nil, dismissalPolicy: immediately
+            ? .immediate
+            : .after(AppClock.now.addingTimeInterval(LiveActivityController.dismissalDelay)))
         // The row is dead the moment the activity is. Not owed and not retried
         // — the sweep collects a missed one within twelve hours.
         if let token: String = lastRegisteredUpdateToken {

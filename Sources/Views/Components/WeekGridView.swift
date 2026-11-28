@@ -128,7 +128,7 @@ struct WeekGridView: View {
                     }
                 }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .disabled(summary == .future)
     }
 
@@ -180,7 +180,7 @@ struct WeekGridView: View {
     private func breakdown(row: MemberWeekRow, dayIndex: Int) -> some View {
         let cells = row.days.indices.contains(dayIndex) ? row.days[dayIndex] : []
         return VStack(alignment: .leading, spacing: 8) {
-            Text("\(row.member.emoji) \(row.member.isYou ? "You" : row.member.name) · \(dayName(dayIndex))")
+            Text("\(row.member.emoji) \(row.member.isYou ? "You" : row.member.name) on \(dayName(dayIndex))")
                 .font(Theme.sans(12, .bold))
                 .foregroundStyle(Theme.inkDeep)
             HStack(spacing: 6) {
@@ -216,7 +216,7 @@ struct WeekGridView: View {
         case .inWindow(.lastCall): return "Late"
         case .inWindow(.closeCall): return "Just made it"
         case .inWindow(.qada), .qada: return "Made up"
-        case .inWindow(.forgot): return "Prayed · logged later"
+        case .inWindow(.forgot): return "Prayed, logged later"
         case .missed: return "Missed"
         case .excused: return "Excused"
         case .future: return "—"

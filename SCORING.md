@@ -13,7 +13,8 @@ Each prayer's window (e.g. Asr → Maghrib) is split into **four quarters**. The
 | 3rd quarter | **15** |
 | 4th quarter | **12** |
 | Made up later same day (Qada, tap-only, no photo) | **5** |
-| Prayed in its time but forgot to log it (v5, `forgot`: Journey → a past day → Log it; tap-only, no photo) | **0** — shows as prayed and counts toward a complete day, never a perfect day; like any past-day edit it does not rewrite a streak that already settled |
+| Prayed in its time but forgot to log it (v5, `forgot`: Journey → a past day → Log it; tap-only, no photo) | **0** — shows as prayed and counts toward a complete day, never a perfect day or the Perfect Week challenge; like any past-day edit it does not rewrite a streak that already settled |
+| Made up, but logged after its day is over (Journey → a past day → Log it → "Made it up later") | **0** — shows as made up. Both past-day answers earn the same, so neither claim pays better than the other. (Last night's Isha logged before Fajr is still its own day and earns 5.) |
 | Never logged | 0 — shown as "you missed out on +30 XP" |
 
 In-window always beats qada; qada always beats nothing.

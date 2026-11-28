@@ -54,7 +54,7 @@ struct CirclePushHint: View {
                             .font(Theme.sans(13, .bold))
                             .foregroundStyle(Theme.green)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                     .disabled(working)
 
                     Button {
@@ -66,7 +66,7 @@ struct CirclePushHint: View {
                             .font(Theme.sans(13, .semibold))
                             .foregroundStyle(Theme.inkMuted)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 }
             }
             Spacer(minLength: 0)

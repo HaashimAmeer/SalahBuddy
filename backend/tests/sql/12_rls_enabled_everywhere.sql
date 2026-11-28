@@ -16,10 +16,14 @@ begin
     raise exception 'public tables without RLS: %', v_bad;
   end if;
 
-  -- anon must hold no table privileges anywhere in public
-  select string_agg(distinct table_name, ', ') into v_bad
+  -- anon must hold no table privileges anywhere in public — with ONE named
+  -- exception: app_config (20261127000100) is remote config a solo user with
+  -- no session must still read, and it is SELECT only. Anything else anon can
+  -- touch, or any verb on app_config beyond SELECT, fails here.
+  select string_agg(distinct format('%s(%s)', table_name, privilege_type), ', ') into v_bad
   from information_schema.role_table_grants
-  where grantee = 'anon' and table_schema = 'public';
+  where grantee = 'anon' and table_schema = 'public'
+    and not (table_name = 'app_config' and privilege_type = 'SELECT');
   if v_bad is not null then
     raise exception 'anon was granted access to: %', v_bad;
   end if;
@@ -56,7 +60,15 @@ begin
            -- v5 §6: an ActivityKit push address. Same shape as devices —
            -- select/delete your own rows, insert/update column-scoped below.
            ('live_activity_tokens', 'DELETE,SELECT'),
-           ('nudges',            'SELECT')
+           ('nudges',            'SELECT'),
+           -- 20261127000100: remote config, read-only for everyone.
+           ('app_config',        'SELECT'),
+           -- 20261127000300: the owner's private journey backup. Read and
+           -- delete your own; insert/update column-scoped below.
+           ('journey_state',     'DELETE,SELECT'),
+           ('journey_logs',      'DELETE,SELECT'),
+           -- 20261127000400: "Say salam" — read your own, written by RPC only.
+           ('salams',            'SELECT')
   );
   if v_bad is not null then
     raise exception 'authenticated holds unexpected table privileges: %', v_bad;
@@ -129,7 +141,13 @@ begin
       ('reports','handled_at','SELECT'),       ('reports','handled_at','INSERT'),
       ('reports','handled_at','UPDATE'),
       ('reports','handled_action','SELECT'),   ('reports','handled_action','INSERT'),
-      ('reports','handled_action','UPDATE')
+      ('reports','handled_action','UPDATE'),
+      -- The backup's updated_at is the delta-sync clock: a writable one lets
+      -- a client hide a row from (or force it into) every future restore.
+      ('journey_state','updated_at','INSERT'), ('journey_state','updated_at','UPDATE'),
+      ('journey_logs','updated_at','INSERT'),  ('journey_logs','updated_at','UPDATE'),
+      ('journey_state','user_id','UPDATE'),    ('journey_logs','user_id','UPDATE'),
+      ('journey_logs','log_id','UPDATE')
   ) as forbidden(t, c, v)
   where has_column_privilege('authenticated', 'public.' || t, c, v);
   if v_bad is not null then

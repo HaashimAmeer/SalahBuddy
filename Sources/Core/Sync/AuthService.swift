@@ -24,17 +24,14 @@ struct LocalIdentity: Equatable, Sendable {
     /// signing in never needs an `AppState` to exist first. `AppState` can
     /// override `AuthService.localIdentity` with its in-memory copy.
     ///
-    /// v4 DECISION: `avatarEmoji` is nil. `UserProfile` has no emoji field —
-    /// "you" is drawn with a hard-coded 😄 — so there is nothing per-person to
-    /// send yet, and shipping that constant would paint every face in the
-    /// roster identically (`CircleSnapshot.makeMember` prefers a stored emoji
-    /// over its own nicer per-role fallback). The column and this plumbing
-    /// exist so that the day a profile emoji becomes editable, it syncs.
+    /// 2026-11-27: `avatarEmoji` is the profile's own, picked in Settings. Nil
+    /// (never picked) still sends nothing, so an untouched profile keeps the
+    /// roster's per-role fallback rather than everyone becoming 😄.
     static func fromStore() -> LocalIdentity {
         let profile: UserProfile = Store.load(Store.profileFile,
                                               default: UserProfile.fresh(now: AppClock.now))
         let settings: AppSettings = Store.load(Store.settingsFile, default: AppSettings())
-        return LocalIdentity(name: profile.name, avatarEmoji: nil,
+        return LocalIdentity(name: profile.name, avatarEmoji: profile.avatarEmoji,
                              memberKind: settings.memberKind)
     }
 
@@ -314,6 +311,9 @@ final class AuthService: ObservableObject {
         try? await Supa.client.auth.signOut()
         userID = nil
         profileSyncPending = false
+        // The next account on this phone is checked afresh before anything
+        // is backed up for it (JourneyBackup's first rule).
+        JourneyBackup.shared.reset()
     }
 
     // MARK: - The exchange

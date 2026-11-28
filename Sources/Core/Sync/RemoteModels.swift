@@ -218,6 +218,12 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
     /// INSERT grant, so it encodes unconditionally; this is not one of the
     /// mirror-only columns.
     var utcOffset: Int?
+    /// 2026-11-27: roughly where — two decimal places (~1 km), and only for a
+    /// masjid or an on-the-go spot. The columns are numeric(_, 2) and a CHECK
+    /// refuses them on Home, Work or an untagged post, so the server enforces
+    /// what `from(log:)` already does. Inside the INSERT grant.
+    var placeLat: Double?
+    var placeLng: Double?
 
     /// The SERVER's `updated_at`, decoded and never encoded (rule 2).
     ///
@@ -237,6 +243,7 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
          placeLabel: String? = nil, photoPath: String? = nil,
          travelCombined: Bool = false, utcOffset: Int? = nil,
          placeKind: PlaceTag? = nil, caption: String? = nil,
+         placeLat: Double? = nil, placeLng: Double? = nil,
          updatedAt: Date? = nil) {
         self.id = id
         self.userID = userID
@@ -252,6 +259,8 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
         self.utcOffset = utcOffset
         self.placeKind = placeKind
         self.caption = caption
+        self.placeLat = placeLat
+        self.placeLng = placeLng
         self.updatedAt = updatedAt
     }
 
@@ -270,6 +279,8 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
         case utcOffset = "utc_offset"
         case placeKind = "place_kind"
         case caption
+        case placeLat = "place_lat"
+        case placeLng = "place_lng"
         case updatedAt = "updated_at"
     }
 
@@ -289,6 +300,8 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
         utcOffset = (try? c.decodeIfPresent(Int.self, forKey: .utcOffset)) ?? nil
         placeKind = (try? c.decodeIfPresent(PlaceTag.self, forKey: .placeKind)) ?? nil
         caption = (try? c.decodeIfPresent(String.self, forKey: .caption)) ?? nil
+        placeLat = (try? c.decodeIfPresent(Double.self, forKey: .placeLat)) ?? nil
+        placeLng = (try? c.decodeIfPresent(Double.self, forKey: .placeLng)) ?? nil
         updatedAt = (try? c.decodeIfPresent(Date.self, forKey: .updatedAt)) ?? nil
     }
 
@@ -312,6 +325,8 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
         try c.encodeIfPresent(utcOffset, forKey: .utcOffset)
         try c.encodeIfPresent(placeKind, forKey: .placeKind)
         try c.encodeIfPresent(caption, forKey: .caption)
+        try c.encodeIfPresent(placeLat, forKey: .placeLat)
+        try c.encodeIfPresent(placeLng, forKey: .placeLng)
     }
 
     /// A synced post, as `GameEngine` sees it. This is the whole trick behind
@@ -327,7 +342,7 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
         return PrayerLog(id: id, prayer: prayer, dayKey: dayKey, loggedAt: loggedAt,
                          tier: tier, xp: postedXP, photoFilename: nil, jamaat: jamaat,
                          placeTag: placeKind, placeName: nil, utcOffset: utcOffset,
-                         caption: caption)
+                         caption: caption, latitude: placeLat, longitude: placeLng)
     }
 
     /// What `GameEngine` says this post is worth — run here so a buddy's row is
@@ -335,8 +350,8 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
     ///
     /// v4 Phase C FIX: a `.qada` post is NOT flatly worth `LogTier.qada.xp`.
     /// `AppState.logPastMakeUp` scores a retroactive make-up with
-    /// `GameEngine.lateEditXP`, which pays 5 inside the 2-day grace and **0**
-    /// after it — same-day logging stays the incentive. Re-deriving a flat 5
+    /// `GameEngine.lateEditXP`, which pays 5 only for a make-up logged on its
+    /// own day (or last night's Isha) and **0** once the day is over. Re-deriving a flat 5
     /// here made every OTHER device score a stale make-up five points higher
     /// than the device that made it, so the two leaderboards disagreed about
     /// the same person for the rest of the week.
@@ -347,7 +362,8 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
     /// qada both still come out at 5, which is what the local paths produce.
     private var postedXP: Int {
         guard tier == .qada else { return GameEngine.prayerXP(tier: tier, jamaat: jamaat) }
-        return GameEngine.lateEditXP(dayKey: dayKey, todayKey: AppClock.dayKey(for: loggedAt))
+        return GameEngine.lateEditXP(dayKey: dayKey, todayKey: AppClock.dayKey(for: loggedAt),
+                                     prayer: prayer)
     }
 
     /// The other direction, kept here so there is exactly one mapping in the
@@ -361,13 +377,25 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
         // caption outside posts_caption_shape would be refused on every drain
         // forever — so both rules are applied here, at the one door.
         let bare: Bool = log.tier == .forgot
+        let shared = sharedCoordinate(of: log)
         return RemotePost(id: log.id, userID: userID, circleID: circleID, dayKey: log.dayKey,
                           prayer: log.prayer, tier: log.tier, loggedAt: log.loggedAt,
                           jamaat: log.jamaat, placeLabel: placeLabel,
                           photoPath: bare ? nil : photoPath,
                           travelCombined: travelCombined, utcOffset: log.utcOffset,
                           placeKind: log.placeTag,
-                          caption: bare ? nil : PrayerLog.normalizedCaption(log.caption))
+                          caption: bare ? nil : PrayerLog.normalizedCaption(log.caption),
+                          placeLat: shared?.lat, placeLng: shared?.lng)
+    }
+
+    /// What of a log's location may leave the device: nothing for Home, Work
+    /// or an untagged post; for a masjid or an on-the-go spot, the coordinate
+    /// rounded to two decimal places (~1 km).
+    static func sharedCoordinate(of log: PrayerLog) -> (lat: Double, lng: Double)? {
+        guard let tag = log.placeTag, tag == .masjid || tag == .onTheGo,
+              let lat = log.latitude, let lng = log.longitude,
+              (-90...90).contains(lat), (-180...180).contains(lng) else { return nil }
+        return ((lat * 100).rounded() / 100, (lng * 100).rounded() / 100)
     }
 }
 

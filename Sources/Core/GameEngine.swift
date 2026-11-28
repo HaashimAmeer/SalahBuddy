@@ -152,17 +152,23 @@ enum GameEngine {
         }
     }
 
-    /// v3.6: XP for retroactively marking a past prayer as made up (Journey
-    /// edit). Within `gracedDays` of today it still earns qada XP; older edits
-    /// are record-keeping only — the incentive stays on logging same-day.
-    static let lateEditGraceDays = 2
-
-    static func lateEditXP(dayKey: String, todayKey: String,
+    /// XP for a make-up, judged from the day it belongs to and the day it was
+    /// logged. 2026-11-26: a make-up logged AFTER its day is over — Journey's
+    /// "Made it up later" — earns nothing, the same as "Prayed on time, forgot
+    /// to log". Both are claims made after the fact, and paying one and not the
+    /// other made the less flattering answer the better-paid one. The 5 is for
+    /// making a prayer up and logging it as you do: on its own day, or last
+    /// night's Isha before Fajr (it carries yesterday's dayKey). Clock-free on
+    /// purpose — every device re-derives a friend's post from `day_key` and
+    /// `logged_at` with this same function (`RemotePost.asPrayerLog`).
+    static func lateEditXP(dayKey: String, todayKey: String, prayer: Prayer,
                            calendar: Calendar = .current) -> Int {
-        guard let day = AppClock.date(fromDayKey: dayKey),
-              let today = AppClock.date(fromDayKey: todayKey) else { return 0 }
-        let daysAgo = calendar.dateComponents([.day], from: day, to: today).day ?? .max
-        return daysAgo <= lateEditGraceDays ? LogTier.qada.xp : 0
+        if dayKey == todayKey { return LogTier.qada.xp }
+        guard prayer == .isha,
+              let day = AppClock.date(fromDayKey: dayKey),
+              let today = AppClock.date(fromDayKey: todayKey),
+              calendar.dateComponents([.day], from: day, to: today).day == 1 else { return 0 }
+        return LogTier.qada.xp
     }
 
     // MARK: - Day queries
@@ -311,12 +317,45 @@ enum GameEngine {
             if !day.isComplete {
                 if p.streakFreezes > 0 {
                     p.streakFreezes -= 1
+                    p.streakBreaks[day.dayKey] = StreakBreak(usedFreeze: true, previousStreak: 0)
                 } else {
+                    p.streakBreaks[day.dayKey] = StreakBreak(usedFreeze: false, previousStreak: p.streak)
                     p.streak = 0
                 }
             }
             p.lastReconciledDayKey = day.dayKey
         }
+        // Only recent history matters (a break can be backdated a few days).
+        let keep = Set(p.streakBreaks.keys.sorted().suffix(streakBreakMemory))
+        p.streakBreaks = p.streakBreaks.filter { keep.contains($0.key) }
+        return p
+    }
+
+    /// How many recent missed days `streakBreaks` remembers.
+    static let streakBreakMemory = 14
+
+    /// How far back a break may be started (2026-11-26): far enough for
+    /// someone who opens the app a day or two late, not so far that a break
+    /// becomes a way to erase any miss.
+    static let breakBackdateDays = 3
+
+    /// Give back what missed days did to the streak, for days that turn out
+    /// to have been excused (a break started retroactively). A spent freeze
+    /// comes back; a reset adds the streak it wiped out back onto whatever has
+    /// been built since — additive, so the order of several resets does not
+    /// matter. Days with no record (complete, or never reconciled) are no-ops.
+    static func undoStreakBreaks(on profile: UserProfile, dayKeys: Set<String>) -> UserProfile {
+        var p = profile
+        for key in dayKeys.sorted() {
+            guard let record = p.streakBreaks[key] else { continue }
+            if record.usedFreeze {
+                p.streakFreezes += 1
+            } else {
+                p.streak += record.previousStreak
+            }
+            p.streakBreaks[key] = nil
+        }
+        p.longestStreak = max(p.longestStreak, p.streak)
         return p
     }
 

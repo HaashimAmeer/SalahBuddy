@@ -29,50 +29,46 @@ struct CircleView: View {
     @State private var showCircleSettings = false
     @State private var selectedMember: CircleMember?
 
-    var body: some View {
-        ZStack {
-            Theme.bg.ignoresSafeArea()
-            // Periodic redraw so the countdown and the live-filling grid /
-            // scoreboard stay fresh. All time reads go through AppClock.now.
-            TimelineView(.periodic(from: .now, by: 30)) { _ in
-                content
-            }
+    @Environment(ModalHost.self) private var modalHost
 
-            // v3.6: tap a leaderboard member → centered pop-up with their
-            // week + the remove option.
-            if let member = selectedMember {
-                CenteredModal(onClose: { withAnimation(Theme.spring) { selectedMember = nil } }) {
-                    MemberDetailContent(member: member) {
-                        withAnimation(Theme.spring) {
-                            state.removeMember(name: member.name)
-                            withAnimation(Theme.spring) { selectedMember = nil }
-                        }
-                    }
+    var body: some View {
+        // A stack so the circle's flows (invite → sign in / create / join,
+        // and circle settings) slide in from the right instead of stacking
+        // sheets from the bottom (2026-11-26).
+        NavigationStack {
+            ZStack {
+                Theme.bg.ignoresSafeArea()
+                // Periodic redraw so the countdown and the live-filling grid /
+                // scoreboard stay fresh. All time reads go through AppClock.now.
+                TimelineView(.periodic(from: .now, by: 30)) { _ in
+                    content
                 }
-                .zIndex(5)
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $showInvite) {
+                InviteSheet().pushedPage()
+            }
+            .onChange(of: state.pendingJoinCode) { _, code in
+                if code != nil { showInvite = true }
+            }
+            .onAppear { if state.pendingJoinCode != nil { showInvite = true } }
+            .navigationDestination(isPresented: $showCircleSettings) {
+                CircleSettingsSheet().pushedPage()
             }
         }
-        // No implicit animation for selectedMember — every site that changes
-        // it now wraps its own withAnimation, and a root-level modifier here
-        // ran the spring twice while installing an animation context over the
-        // entire Circle page (scoreboard, week grid, challenge list) for what
-        // is one modal appearing.
-        .sheet(isPresented: $creatingChallenge) {
-            CreateChallengeSheet()
-                .environmentObject(state)
-                .presentationDetents([.medium])
+        // Small ones are centred cards (`ModalHost`): a leaderboard member's
+        // week, and a new group challenge.
+        .onChange(of: selectedMember) { _, member in
+            guard let member else { return }
+            selectedMember = nil
+            modalHost.present {
+                MemberDetailCard(member: member)
+            }
         }
-        .sheet(isPresented: $showInvite) {
-            InviteSheet()
-                .environmentObject(state)
-                .environmentObject(auth)
-                .environmentObject(circleService)
-                .presentationDetents([.medium, .large])
-        }
-        .sheet(isPresented: $showCircleSettings) {
-            CircleSettingsSheet()
-                .environmentObject(circleService)
-                .presentationDetents([.large])
+        .onChange(of: creatingChallenge) { _, open in
+            guard open else { return }
+            creatingChallenge = false
+            modalHost.present { CreateChallengeSheet() }
         }
     }
 
@@ -100,9 +96,11 @@ struct CircleView: View {
                         // v3.9: no circle yet — the whole tab is the pitch.
                         // Still a tour target, so step 4 spotlights something
                         // real instead of dimming an empty page.
+                        // The tour spotlights the card's button, not the card:
+                        // the whole card is most of the screen, so ringing it
+                        // left the explainer nowhere to go but on top of it.
                         SoloCircleCard(friendCapacity: state.friendCapacity,
                                        ctaTitle: soloCTATitle) { showInvite = true }
-                            .tutorialTarget(.leaderboard)
                     } else {
                         circleBody
                     }
@@ -174,7 +172,7 @@ struct CircleView: View {
                             .font(.system(size: 24, weight: .semibold))
                             .foregroundStyle(Theme.green)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 }
                 VStack(spacing: 12) {
                     ForEach(state.challenges().filter(\.isGroup)) { progress in
@@ -265,7 +263,7 @@ struct CircleView: View {
                 .frame(width: 38, height: 38)
                 .background(Circle().fill(Theme.greenSoft))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     /// "New week in 3d 4h" — counts down to next Monday 00:00 local.
@@ -380,7 +378,7 @@ private struct ScoreboardCard: View {
             .padding(.vertical, 5)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 }
 
@@ -407,7 +405,7 @@ private struct ScoreboardRow: View {
 
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 5) {
-                        Text(member.isYou ? "\(member.name) (you)" : member.name)
+                        Text(member.displayLabel)
                             .font(Theme.sans(15, member.isYou ? .bold : .semibold))
                             .foregroundStyle(Theme.inkDeep)
                             .lineLimit(1)
@@ -434,7 +432,7 @@ private struct ScoreboardRow: View {
             )
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     /// v3.6 (design session): Duolingo-style medals for the podium, plain
@@ -499,7 +497,7 @@ private struct SoloCircleCard: View {
 
     private static let perks: [Perk] = [
         Perk(icon: "photo.on.rectangle.angled", title: "Prayer photos",
-             detail: "Their squares fill in next to yours, live through the day."),
+             detail: "Their photos come in under yours, live through the day."),
         Perk(icon: "square.grid.3x3.fill", title: "A shared week",
              detail: "One grid for all of you — see who's keeping all five."),
         Perk(icon: "flag.checkered", title: "Group challenges",
@@ -532,6 +530,7 @@ private struct SoloCircleCard: View {
             ChunkyButton(title: ctaTitle, color: Theme.green, isEnabled: true) {
                 onBuild()
             }
+            .tutorialTarget(.leaderboard)
 
             Text("Up to \(friendCapacity) friends — five photos a day is an intimate thing.")
                 .font(Theme.sans(12, .medium))
@@ -621,7 +620,7 @@ private struct CircleSyncStatusRow: View {
             }
             .font(Theme.sans(13, .bold))
             .foregroundStyle(Theme.green)
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 12)
@@ -720,7 +719,7 @@ struct MemberDetailContent: View {
                     MemberAvatarView(member: member, size: 64)
                 }
                 .frame(width: 64, height: 64)
-                Text(member.isYou ? "\(member.name) (you)" : member.name)
+                Text(member.displayLabel)
                     .font(Theme.sans(20, .bold))
                     .foregroundStyle(Theme.inkDeep)
                 Text("\(weeklyXP) XP this week")
@@ -744,14 +743,14 @@ struct MemberDetailContent: View {
                             }
                             .font(Theme.sans(13, .bold))
                             .foregroundStyle(Theme.green)
-                            .buttonStyle(.plain)
+                            .buttonStyle(.pressable)
                             Button("Remove") { onRemove() }
                                 .font(Theme.sans(13, .bold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 7)
                                 .background(Capsule().fill(Theme.amber))
-                                .buttonStyle(.plain)
+                                .buttonStyle(.pressable)
                         }
                     }
                 } else {
@@ -763,7 +762,7 @@ struct MemberDetailContent: View {
                             .foregroundStyle(Theme.amber)
                             .underline()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 }
             }
         }
@@ -848,23 +847,32 @@ struct InviteSheet: View {
     @State private var copied: Bool = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            SheetGrabber()
-            ScrollView {
-                VStack(spacing: 18) {
-                    content
-                    demoSection
-                }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 28)
+        ScrollView {
+            VStack(spacing: 18) {
+                content
+                demoSection
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .padding(.horizontal, 24)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
         }
-        .frame(maxWidth: .infinity)
-        .background(Theme.bg)
-        .sheet(isPresented: $showSignIn) { signInSheet }
-        .sheet(isPresented: $showCreate) { createSheet }
-        .sheet(isPresented: $showJoin) { joinSheet }
+        .scrollBounceBehavior(.basedOnSize)
+        // Pushed onto the Circle tab's stack, as are the next steps.
+        .navigationDestination(isPresented: $showSignIn) { signInSheet }
+        .navigationDestination(isPresented: $showCreate) { createSheet }
+        .navigationDestination(isPresented: $showJoin) { joinSheet }
+        .onAppear {
+            // Arrived from an invite link: straight to the next step.
+            guard state.pendingJoinCode != nil else { return }
+            switch circleService.phase {
+            case .signedOut: showSignIn = true
+            case .noCircle: showJoin = true
+            default: state.pendingJoinCode = nil
+            }
+        }
+        .onChange(of: circleService.phase) { _, phase in
+            if phase == .inCircle { state.pendingJoinCode = nil }   // the invite was used
+        }
     }
 
     // MARK: Routing
@@ -895,19 +903,19 @@ struct InviteSheet: View {
         SignInSheet()
             .environmentObject(auth)
             .environmentObject(circleService)
-            .presentationDetents([.large])
+            .pushedPage()
     }
 
     private var createSheet: some View {
         CreateCircleSheet()
             .environmentObject(circleService)
-            .presentationDetents([.large])
+            .pushedPage()
     }
 
     private var joinSheet: some View {
-        JoinCircleSheet()
+        JoinCircleSheet(initialCode: state.pendingJoinCode)
             .environmentObject(circleService)
-            .presentationDetents([.medium, .large])
+            .pushedPage()
     }
 
     // MARK: In a circle — the code is the invite
@@ -1000,7 +1008,7 @@ struct InviteSheet: View {
     private func rosterRow(_ member: CircleMember) -> some View {
         HStack(spacing: 10) {
             MemberAvatarView(member: member, size: 30)
-            Text(member.isYou ? "\(member.name) (you)" : member.name)
+            Text(member.displayLabel)
                 .font(Theme.sans(15, .semibold))
                 .foregroundStyle(Theme.inkDeep)
             Spacer(minLength: 0)
@@ -1040,7 +1048,7 @@ struct InviteSheet: View {
                 .padding(.vertical, 13)
                 .background(Capsule().fill(Theme.greenSoft))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     // MARK: Signed out
@@ -1127,7 +1135,7 @@ struct InviteSheet: View {
             .padding(12)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     // MARK: Copy + helpers
@@ -1154,7 +1162,7 @@ struct InviteSheet: View {
     /// does (§2); until then the code IS the invite, so the message has to
     /// carry it in a way a person would actually type.
     private var shareMessage: String {
-        "Pray with me? 🌙 I keep my five daily prayers with a few friends on SalahBuddy — join my circle with this code: \(inviteCode)"
+        "Pray with me? 🌙 I keep my five daily prayers with a few friends on SalahBuddy — join my circle with this code: \(inviteCode)\n\n\(AppState.inviteLink(code: inviteCode))"
     }
 
     /// A full circle is a fact about the circle, not something you did wrong.
@@ -1175,19 +1183,20 @@ struct InviteSheet: View {
 
 // MARK: - New member celebration (v3.6 — design session)
 
-/// One-time pop-up the first time the app opens after someone joins:
-/// "X just joined!" with a welcome-XP gift. Presented from RootView so it
-/// shows no matter which tab is up.
+/// One-time pop-up when someone joins: "X just joined!" and "Say salam 👋"
+/// (2026-11-27 — replaced a "+5 XP welcome" that sent nothing). In a real
+/// circle the salam is a push to their phone and a card on their Today; in
+/// demo it stays on this phone. Presented from RootView, whatever tab is up.
 struct NewMemberCelebration: View {
     let name: String
+    /// The real member, when this is a real circle's newcomer.
+    var member: CircleMember? = nil
 
     @EnvironmentObject private var state: AppState
     @State private var sent = false
 
-    /// v3.9: one roster lookup — a solo circle's first friend can come from
-    /// the base 8 just as easily as from the invitable extras.
     private var emoji: String {
-        BuddySimulator.buddy(named: name)?.emoji ?? "🎉"
+        member?.emoji ?? BuddySimulator.buddy(named: name)?.emoji ?? "🎉"
     }
 
     var body: some View {
@@ -1199,8 +1208,8 @@ struct NewMemberCelebration: View {
                     .font(Theme.sans(20, .bold))
                     .foregroundStyle(Theme.inkDeep)
                     .multilineTextAlignment(.center)
-                Text("Start them off with a little welcome gift — it shows up on their journey.")
-                    .font(Theme.sans(13, .semibold))
+                Text("Let them know they're welcome. A salam goes straight to their phone.")
+                    .font(Theme.sans(14, .semibold))
                     .foregroundStyle(Theme.inkMuted)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1209,25 +1218,26 @@ struct NewMemberCelebration: View {
                     guard !sent else { return }
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     withAnimation(Theme.spring) { sent = true }
+                    if let member { Task { await Salams.shared.send(to: member) } }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
                         withAnimation(Theme.spring) { state.clearPendingNewMember() }
                     }
                 } label: {
-                    Text(sent ? "Sent! 💛" : "Send +5 XP welcome ⚡")
-                        .font(Theme.sans(15, .bold))
+                    Text(sent ? "Salam sent 💛" : "Say salam 👋")
+                        .font(Theme.sans(16, .bold))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(Capsule().fill(sent ? Theme.gold : Theme.green))
+                        .padding(.vertical, 14)
+                        .background(Capsule().fill(Theme.green))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
 
-                Button("Say salam later") {
+                Button("Maybe later") {
                     withAnimation(Theme.spring) { state.clearPendingNewMember() }
                 }
-                .font(Theme.sans(13, .semibold))
+                .font(Theme.sans(14, .semibold))
                 .foregroundStyle(Theme.inkMuted)
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
         }
     }
@@ -1240,18 +1250,14 @@ struct NewMemberCelebration: View {
 /// row. Reward scales with length.
 struct CreateChallengeSheet: View {
     @EnvironmentObject private var state: AppState
-    @Environment(\.dismiss) private var dismiss
+    /// A centred card (`ModalHost`) since 2026-11-26.
+    @Environment(\.closeModal) private var dismiss
 
     @State private var prayer: Prayer = .fajr
     @State private var days = 3
 
     var body: some View {
-        VStack(spacing: 18) {
-            Capsule()
-                .fill(Theme.mist.opacity(0.6))
-                .frame(width: 38, height: 5)
-                .padding(.top, 10)
-
+        VStack(spacing: 16) {
             Text("New group challenge 🤝")
                 .font(Theme.sans(20, .bold))
                 .foregroundStyle(Theme.inkDeep)
@@ -1287,11 +1293,32 @@ struct CreateChallengeSheet: View {
                 state.createCustomChallenge(prayer: prayer, days: days)
                 dismiss()
             }
-            .padding(.horizontal, 20)
-
-            Spacer(minLength: 8)
         }
-        .frame(maxWidth: .infinity)
-        .background(Theme.bg)
+    }
+}
+
+
+/// A leaderboard member's week, as a centred card — with "remove" closing the
+/// card after it acts.
+private struct MemberDetailCard: View {
+    let member: CircleMember
+    @EnvironmentObject private var state: AppState
+    @Environment(\.closeModal) private var close
+
+    var body: some View {
+        MemberDetailContent(member: member) {
+            withAnimation(Theme.spring) { state.removeMember(name: member.name) }
+            close()
+        }
+    }
+}
+
+
+extension CircleMember {
+    /// "Haashim (you)" — or just "You" when no name was given, rather than
+    /// the "You (you)" the plain suffix produced.
+    var displayLabel: String {
+        guard isYou else { return name }
+        return name == "You" ? "You" : "\(name) (you)"
     }
 }
