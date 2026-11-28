@@ -483,7 +483,8 @@ struct PhotoViewer: View {
             .padding(.bottom, 8)
         }
         .offset(y: max(0, dragY))
-        .opacity(1 - min(0.4, max(0, dragY) / 600))
+        // Typed out: Xcode 26.3 (GitHub's runner) calls the untyped form ambiguous.
+        .opacity(Double(1 - min(CGFloat(0.4), max(CGFloat(0), dragY) / CGFloat(600))))
         // Down to close. Only a clearly vertical drag counts, so it never
         // fights the sideways paging.
         .simultaneousGesture(
