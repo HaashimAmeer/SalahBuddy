@@ -29,8 +29,11 @@ struct PrayerWindowLiveActivity: Widget {
             LockScreenActivityView(attributes: context.window,
                                    state: context.state,
                                    isStale: context.isStale)
-                .activityBackgroundTint(WidgetTheme.ground)
-                .activitySystemActionForegroundColor(WidgetTheme.ink)
+                // One palette, so the system parts (progress views, default
+                // text) resolve dark too — see `ActivityTheme`.
+                .environment(\.colorScheme, .dark)
+                .activityBackgroundTint(ActivityTheme.ground)
+                .activitySystemActionForegroundColor(ActivityTheme.ink)
                 .widgetURL(postURL(context.window))
         } dynamicIsland: { context in
             let tier = ActivityTier(attributes: context.window, state: context.state,
@@ -41,7 +44,7 @@ struct PrayerWindowLiveActivity: Widget {
                         Text(context.window.prayer?.emoji ?? "🕌")
                         Text(ActivityCopy.title(context.window))
                             .font(Theme.sans(16, .bold))
-                            .foregroundStyle(WidgetTheme.ink)
+                            .foregroundStyle(ActivityTheme.ink)
                     }
                     .padding(.leading, 4)
                 }
@@ -49,7 +52,7 @@ struct PrayerWindowLiveActivity: Widget {
                     if let current = tier.current, !context.state.youLogged {
                         Text("+\(current.xp) XP")
                             .font(Theme.sans(16, .heavy))
-                            .foregroundStyle(WidgetTheme.tier(current))
+                            .foregroundStyle(ActivityTheme.tier(current))
                             .padding(.trailing, 4)
                     }
                 }
@@ -59,7 +62,7 @@ struct PrayerWindowLiveActivity: Widget {
                         HStack {
                             Text(ActivityCopy.count(context.state))
                                 .font(Theme.sans(13, .semibold))
-                                .foregroundStyle(WidgetTheme.inkMuted)
+                                .foregroundStyle(ActivityTheme.inkMuted)
                             Spacer()
                             if !context.state.youLogged { PostButton(attributes: context.window) }
                         }
@@ -72,20 +75,20 @@ struct PrayerWindowLiveActivity: Widget {
                 // The one number that matters at a glance: what praying now is
                 // worth. A tick once you have.
                 if context.state.youLogged {
-                    Text("✓").font(Theme.sans(13, .heavy)).foregroundStyle(WidgetTheme.accent)
+                    Text("✓").font(Theme.sans(13, .heavy)).foregroundStyle(ActivityTheme.accent)
                 } else if let current = tier.current {
                     Text("+\(current.xp)")
                         .font(Theme.sans(13, .heavy))
-                        .foregroundStyle(WidgetTheme.tier(current))
+                        .foregroundStyle(ActivityTheme.tier(current))
                 } else {
                     Text(ActivityCopy.compactCount(context.state))
                         .font(Theme.sans(13, .semibold))
-                        .foregroundStyle(WidgetTheme.accent)
+                        .foregroundStyle(ActivityTheme.accent)
                 }
             } minimal: {
                 Text(context.window.prayer?.emoji ?? "🕌")
             }
-            .keylineTint(WidgetTheme.accent)
+            .keylineTint(ActivityTheme.accent)
             .widgetURL(postURL(context.window))
         }
     }
@@ -202,12 +205,12 @@ private struct LockScreenActivityView: View {
             // What and until when, together; the action on the right.
             Text(ActivityCopy.title(attributes))
                 .font(Theme.sans(19, .bold))
-                .foregroundStyle(WidgetTheme.ink)
+                .foregroundStyle(ActivityTheme.ink)
             // In the last stretch the hero already says "Closes in …".
             if !(tier.quarter == 3 && tier.current != nil) || state.youLogged {
                 Text("· closes \(ActivityCopy.clock(attributes.endsAtDate))")
                     .font(Theme.sans(14, .semibold))
-                    .foregroundStyle(WidgetTheme.inkMuted)
+                    .foregroundStyle(ActivityTheme.inkMuted)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
@@ -232,13 +235,13 @@ private struct LockScreenActivityView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("+\(current.xp) XP")
                         .font(Theme.sans(26, .heavy))
-                        .foregroundStyle(WidgetTheme.tier(current))
+                        .foregroundStyle(ActivityTheme.tier(current))
                     Text("closes in")
                         .font(Theme.sans(15, .semibold))
-                        .foregroundStyle(WidgetTheme.inkMuted)
+                        .foregroundStyle(ActivityTheme.inkMuted)
                     Text(boundary, style: .relative)
                         .font(Theme.sans(15, .bold))
-                        .foregroundStyle(WidgetTheme.ink)
+                        .foregroundStyle(ActivityTheme.ink)
                         .monospacedDigit()
                     Spacer(minLength: 0)
                 }
@@ -247,13 +250,13 @@ private struct LockScreenActivityView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("+\(current.xp) XP")
                     .font(Theme.sans(26, .heavy))
-                    .foregroundStyle(WidgetTheme.tier(current))
+                    .foregroundStyle(ActivityTheme.tier(current))
                 Text("for")
                     .font(Theme.sans(15, .semibold))
-                    .foregroundStyle(WidgetTheme.inkMuted)
+                    .foregroundStyle(ActivityTheme.inkMuted)
                 Text(boundary, style: .relative)
                     .font(Theme.sans(15, .bold))
-                    .foregroundStyle(WidgetTheme.ink)
+                    .foregroundStyle(ActivityTheme.ink)
                     .monospacedDigit()
                 Spacer(minLength: 0)
             }
@@ -262,7 +265,7 @@ private struct LockScreenActivityView: View {
         } else {
             Text("Pray before \(ActivityCopy.clock(attributes.endsAtDate))")
                 .font(Theme.sans(22, .heavy))
-                .foregroundStyle(WidgetTheme.ink)
+                .foregroundStyle(ActivityTheme.ink)
         }
     }
 
@@ -270,12 +273,12 @@ private struct LockScreenActivityView: View {
         HStack(spacing: 10) {
             Text("✓")
                 .font(Theme.sans(20, .heavy))
-                .foregroundStyle(WidgetTheme.ground)
+                .foregroundStyle(ActivityTheme.ground)
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(WidgetTheme.accent))
+                .background(Circle().fill(ActivityTheme.accent))
             Text("Posted, alhamdulillah")
                 .font(Theme.sans(20, .heavy))
-                .foregroundStyle(WidgetTheme.ink)
+                .foregroundStyle(ActivityTheme.ink)
         }
     }
 
@@ -288,14 +291,14 @@ private struct LockScreenActivityView: View {
                         Text(face.emoji)
                             .font(.system(size: 13))
                             .frame(width: 22, height: 22)
-                            .background(Circle().fill(WidgetTheme.accentSoft))
-                            .overlay(Circle().strokeBorder(WidgetTheme.ground, lineWidth: 1.5))
+                            .background(Circle().fill(ActivityTheme.accentSoft))
+                            .overlay(Circle().strokeBorder(ActivityTheme.ground, lineWidth: 1.5))
                     }
                 }
             }
             Text(footerLine)
                 .font(Theme.sans(13, .semibold))
-                .foregroundStyle(WidgetTheme.inkMuted)
+                .foregroundStyle(ActivityTheme.inkMuted)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
             Spacer(minLength: 0)
@@ -346,7 +349,7 @@ private struct DrainBar: View {
                 EmptyView()
             }
             .progressViewStyle(.linear)
-            .tint(tier.current.map { WidgetTheme.tier($0) } ?? WidgetTheme.accent)
+            .tint(tier.current.map { ActivityTheme.tier($0) } ?? ActivityTheme.accent)
             .frame(height: 6)
         }
     }
@@ -368,13 +371,13 @@ private struct TierTrack: View {
                         EmptyView()
                     }
                     .progressViewStyle(.linear)
-                    .tint(WidgetTheme.accent)
+                    .tint(ActivityTheme.accent)
                 }
                 // Quarter ticks over the bar.
                 GeometryReader { geo in
                     ForEach(1..<4, id: \.self) { i in
                         Rectangle()
-                            .fill(WidgetTheme.ground)
+                            .fill(ActivityTheme.ground)
                             .frame(width: 2, height: 10)
                             .position(x: geo.size.width * CGFloat(i) / 4, y: geo.size.height / 2)
                     }
@@ -386,7 +389,7 @@ private struct TierTrack: View {
                     Text("+\(stage.xp)")
                         .font(Theme.sans(11, i == tier.quarter && !tier.isStale ? .heavy : .semibold))
                         .foregroundStyle(i == tier.quarter && !tier.isStale
-                                         ? WidgetTheme.tier(stage) : WidgetTheme.inkMuted)
+                                         ? ActivityTheme.tier(stage) : ActivityTheme.inkMuted)
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -402,10 +405,10 @@ private struct PostButton: View {
             Link(destination: url) {
                 Label("Post", systemImage: "camera.fill")
                     .font(Theme.sans(13, .bold))
-                    .foregroundStyle(WidgetTheme.ground)
+                    .foregroundStyle(ActivityTheme.ground)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(WidgetTheme.accent))
+                    .background(Capsule().fill(ActivityTheme.accent))
             }
         }
     }
@@ -454,9 +457,9 @@ private struct CountTrack: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(WidgetTheme.divider)
+                Capsule().fill(ActivityTheme.divider)
                 Capsule()
-                    .fill(WidgetTheme.accent)
+                    .fill(ActivityTheme.accent)
                     .frame(width: max(progress > 0 ? 6 : 0, geo.size.width * progress))
             }
         }
@@ -526,7 +529,7 @@ private struct FaceBadge: View {
                 // colour, not a face that is missing — `Face.logTier` answers
                 // nil rather than throwing, which is the whole reason `tier`
                 // crosses as a string.
-                .fill(face.logTier.map { WidgetTheme.tier($0) } ?? WidgetTheme.divider)
+                .fill(face.logTier.map { ActivityTheme.tier($0) } ?? ActivityTheme.divider)
                 .frame(width: 16, height: 3)
             if showsName {
                 // Scales rather than wraps, for the reason every other label on
@@ -535,7 +538,7 @@ private struct FaceBadge: View {
                 // the row or pushes a fourth friend off the card.
                 Text(face.name)
                     .font(Theme.sans(9, .semibold))
-                    .foregroundStyle(WidgetTheme.inkMuted)
+                    .foregroundStyle(ActivityTheme.inkMuted)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
             }
