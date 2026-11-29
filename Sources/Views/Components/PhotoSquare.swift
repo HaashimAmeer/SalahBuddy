@@ -413,17 +413,41 @@ private struct BuddyRemotePhoto: View {
     /// a recycled cell keeps showing the previous member's photo — the same
     /// bug `LazyThumbnail.loadedFor` exists to prevent.
     @State private var loadedFor: String?
+    /// 2026-11-29: the fetch came back empty (offline, swept, retracted) —
+    /// only THEN is the illustration the honest answer.
+    @State private var gaveUp: String?
+
+    /// Decoded, downscaled photos, so a tile coming back on screen (a page
+    /// swipe, a scroll) draws in the same frame instead of re-reading disk.
+    /// NSCache drops these under memory pressure on its own.
+    private static let memory: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 120
+        return cache
+    }()
+
+    private var side: CGFloat { max(80, pixelSize) * UIScreen.main.scale }
+    private func memoryKey(_ path: String) -> NSString { "\(path)|\(Int(side))" as NSString }
 
     var body: some View {
+        let remembered: UIImage? = path.flatMap { Self.memory.object(forKey: memoryKey($0)) }
         ZStack {
-            if let image {
-                Image(uiImage: image)
+            if let shown = loadedFor == path ? image : remembered {
+                Image(uiImage: shown)
                     .resizable()
                     .scaledToFill()
+                    .transition(.opacity)
+            } else if let path, !path.isEmpty, gaveUp != path {
+                // 2026-11-29: a photo on its way is NOT a post without one.
+                // The illustration used to stand in here, so a friend's post
+                // looked finished and then swapped to their picture.
+                PhotoLoadingPlaceholder(seed: seed)
+                    .transition(.opacity)
             } else {
                 IllustratedPrayerCard(seed: seed)
             }
         }
+        .animation(.easeOut(duration: 0.25), value: loadedFor)
         .task(id: path) { await load() }
     }
 
@@ -439,25 +463,35 @@ private struct BuddyRemotePhoto: View {
         // being re-DISPLAYED — so a tile whose path went A → B and whose fetch
         // for B failed (offline, or the tombstone gate 403-ing a retracted
         // post) kept rendering buddy A's picture under buddy B's name, tier and
-        // timestamp, indefinitely. Dropping both up front costs at most one
-        // frame of the illustration, which is what a post with no photo
-        // legitimately looks like anyway.
+        // timestamp, indefinitely. Dropping both up front means the body
+        // falls to the memory cache or the loading placeholder, never A.
         image = nil
         loadedFor = nil
-        let side: CGFloat = max(80, pixelSize) * UIScreen.main.scale
-        // Disk first, so a photo we already hold never flashes the illustration
-        // on its way in.
+        let key: NSString = memoryKey(path)
+        if let remembered = Self.memory.object(forKey: key) {
+            image = remembered
+            loadedFor = path
+            return
+        }
+        let side: CGFloat = self.side
+        // Disk next (usually there: the pull prefetched it).
         if let cached: UIImage = await BuddyRemotePhoto.cachedThumbnail(path: path, side: side) {
+            Self.memory.setObject(cached, forKey: key)
             image = cached
             loadedFor = path
             return
         }
         // Coalesced and non-throwing by design: the same photo appears in more
         // than one grid at once, and one that will not load is not an error
-        // anybody should be shown.
-        guard let fetched: UIImage = await PhotoSync.buddyPhoto(path: path) else { return }
+        // anybody should be shown — it falls back to the illustration.
+        guard let fetched: UIImage = await PhotoSync.buddyPhoto(path: path) else {
+            if !Task.isCancelled { gaveUp = path }
+            return
+        }
         guard !Task.isCancelled else { return }
-        image = await BuddyRemotePhoto.downscaled(fetched, side: side)
+        let scaled: UIImage = await BuddyRemotePhoto.downscaled(fetched, side: side)
+        Self.memory.setObject(scaled, forKey: key)
+        image = scaled
         loadedFor = path
     }
 
@@ -475,6 +509,38 @@ private struct BuddyRemotePhoto: View {
         await Task.detached(priority: .userInitiated) { () -> UIImage in
             full.preparingThumbnail(of: CGSize(width: side, height: side)) ?? full
         }.value
+    }
+}
+
+/// 2026-11-29: what a friend's photo looks like while it downloads — a soft
+/// wash in that post's own colours with a slow shimmer passing over it, so it
+/// reads as "coming" rather than "this is the post". Still under Reduce Motion.
+struct PhotoLoadingPlaceholder: View {
+    let seed: UInt64
+    @State private var phase: CGFloat = -1
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Theme.greenSoft.opacity(0.55)
+                LinearGradient(colors: [.white.opacity(0), .white.opacity(0.45), .white.opacity(0)],
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: geo.size.width * 0.6)
+                    .rotationEffect(.degrees(12))
+                    .offset(x: phase * geo.size.width * 1.2)
+                    .opacity(reduceMotion ? 0 : 1)
+                Image(systemName: "photo")
+                    .font(.system(size: max(16, min(geo.size.width, geo.size.height) * 0.12), weight: .semibold))
+                    .foregroundStyle(Theme.inkMuted.opacity(0.35))
+            }
+            .clipped()
+        }
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.linear(duration: 1.3).repeatForever(autoreverses: false)) { phase = 1 }
+        }
+        .accessibilityLabel("Photo loading")
     }
 }
 

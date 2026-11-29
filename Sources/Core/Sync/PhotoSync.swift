@@ -258,6 +258,33 @@ enum PhotoSync {
         return written
     }
 
+    /// 2026-11-29: the Today feed's photos, fetched when the pull that
+    /// brings the posts in lands — not when a tile scrolls on screen, which
+    /// left a friend's post drawn as an illustration for the seconds its
+    /// photo took to arrive. Two at a time (a feed is a handful of posts, and
+    /// the grid racing us for the same bytes shares the coalescer), and a
+    /// path already on disk costs one `stat`.
+    @discardableResult
+    static func prefetchFeedPhotos(paths: [String]) async -> Int {
+        let missing: [String] = paths.filter { !$0.isEmpty && !BuddyPhotoCache.contains($0) }
+        guard !missing.isEmpty else { return 0 }
+        var fetched: Int = 0
+        var index: Int = 0
+        while index < missing.count, !Task.isCancelled {
+            let batch: ArraySlice<String> = missing[index ..< min(index + 2, missing.count)]
+            index += batch.count
+            fetched += await withTaskGroup(of: Bool.self) { group -> Int in
+                for path in batch {
+                    group.addTask { await PhotoSync.downloads.data(for: path) != nil }
+                }
+                var n: Int = 0
+                for await ok in group where ok { n += 1 }
+                return n
+            }
+        }
+        return fetched
+    }
+
     // MARK: - Internals
 
     private static func isAlreadyExists(_ error: any Error) -> Bool {

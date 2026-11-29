@@ -3225,13 +3225,18 @@ final class AppState: ObservableObject {
         }
         widgetPhotoPrefetchOwed = false
         let paths: [String] = widgetPhotoPathsToCache()
-        guard !paths.isEmpty else { return }
+        let feedPaths: [String] = feedPhotoPathsToCache()
+        guard !paths.isEmpty || !feedPaths.isEmpty else { return }
 
         // The assignment lands before the body runs — a `Task` never begins
         // until the code that created it suspends — so the guard above cannot
         // be defeated by a prefetch that finished first.
         widgetPhotoPrefetch = Task { [weak self] in
-            let written: Int = await PhotoSync.prefetchWidgetPhotos(paths: paths)
+            let written: Int = paths.isEmpty ? 0
+                : await PhotoSync.prefetchWidgetPhotos(paths: paths)
+            // Then the rest of today's feed (2026-11-29), so opening Today
+            // finds friends' photos already on disk.
+            await PhotoSync.prefetchFeedPhotos(paths: feedPaths)
             guard let self else { return }
             self.widgetPhotoPrefetch = nil
             // The picture the file already NAMES has only just arrived; the
@@ -3286,6 +3291,25 @@ final class AppState: ObservableObject {
             hiddenPhotoPaths: PhotoReports.shared.hiddenPaths,
             photoStyle: settings.widgetPhotoStyle)
             .compactMap { $0.photoPath }
+    }
+
+    /// 2026-11-29: every friend's photo on today's feed (and last night's
+    /// Isha while it is still open), newest first, minus anything you
+    /// reported. Capped: a day is at most members × five posts.
+    func feedPhotoPathsToCache() -> [String] {
+        guard settings.circleMode == .real else { return [] }
+        let snapshot: CircleSnapshot = circleSnapshot
+        var days: Set<String> = [todayKey]
+        if let carry = liveCarryOverIsha() { days.insert(carry.dayKey) }
+        let hidden: Set<String> = PhotoReports.shared.hiddenPaths
+        return snapshot.posts
+            // Your own photo is already in PhotoStore; never download it back.
+            .filter { days.contains($0.dayKey) && $0.userID != snapshot.me }
+            .sorted { $0.loggedAt > $1.loggedAt }
+            .compactMap { $0.photoPath }
+            .filter { !$0.isEmpty && !hidden.contains($0) }
+            .prefix(40)
+            .map { $0 }
     }
 
     /// The one prefetch in flight, if any. See `prefetchWidgetPhotos`.
