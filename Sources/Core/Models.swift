@@ -106,6 +106,25 @@ struct DaySchedule {
     func window(for prayer: Prayer) -> PrayerWindow? {
         windows.first { $0.prayer == prayer }
     }
+
+    /// 2026-11-28 — the day as a TRAVELLER prays it (jam'): Dhuhr's window
+    /// runs to Asr's end and Asr is folded into it; the same for Maghrib and
+    /// Isha. What the Live Activity, the widget and the server's push-to-start
+    /// see in travel mode, so none of them announce Asr on its own.
+    func combinedForTravel() -> DaySchedule {
+        var out: [PrayerWindow] = []
+        for w in windows {
+            if let follow = TravelPairs.partner(of: w.prayer), TravelPairs.lead(of: w.prayer) == w.prayer,
+               let fw = window(for: follow) {
+                out.append(PrayerWindow(prayer: w.prayer, start: w.start, end: max(w.end, fw.end)))
+            } else if TravelPairs.lead(of: w.prayer) != w.prayer, window(for: TravelPairs.lead(of: w.prayer)) != nil {
+                continue   // the follow prayer lives inside its lead's window
+            } else {
+                out.append(w)
+            }
+        }
+        return DaySchedule(dayKey: dayKey, dayStart: dayStart, windows: out)
+    }
 }
 
 // MARK: - Logs
@@ -174,12 +193,24 @@ struct PrayerLog: Codable, Identifiable, Equatable {
     /// friend's post decoded from the wire carries that rounded copy.
     var latitude: Double?
     var longitude: Double?
+    /// 2026-11-28 ("post now, details later"): true when the post went out
+    /// without the jamaat question answered, so Today asks it once afterwards.
+    /// nil means answered (or a log from before this existed) — and nil is
+    /// never encoded, so older logs' bytes (and backup digests) don't move.
+    /// Local only: the wire carries `jamaat`, never whether it was asked.
+    var jamaatUnanswered: Bool?
+    /// 2026-11-28: `latitude`/`longitude` are a SAVED public place's own pin —
+    /// a masjid, or a spot you saved and named — so friends may see it
+    /// exactly. nil/false: a phone fix or an unnamed tag, shared ~1 km at
+    /// most. Never encoded when nil, like `jamaatUnanswered`.
+    var placePrecise: Bool?
 
     init(id: UUID, prayer: Prayer, dayKey: String, loggedAt: Date, tier: LogTier, xp: Int,
          photoFilename: String? = nil, jamaat: Bool = false,
          placeTag: PlaceTag? = nil, placeName: String? = nil,
          utcOffset: Int? = nil, caption: String? = nil,
-         latitude: Double? = nil, longitude: Double? = nil) {
+         latitude: Double? = nil, longitude: Double? = nil,
+         jamaatUnanswered: Bool? = nil, placePrecise: Bool? = nil) {
         self.id = id
         self.prayer = prayer
         self.dayKey = dayKey
@@ -194,6 +225,8 @@ struct PrayerLog: Codable, Identifiable, Equatable {
         self.caption = caption
         self.latitude = latitude
         self.longitude = longitude
+        self.jamaatUnanswered = jamaatUnanswered
+        self.placePrecise = placePrecise
     }
 
     /// The server's caption limit, in Unicode SCALARS — Postgres' `char_length`
@@ -224,6 +257,7 @@ struct PrayerLog: Codable, Identifiable, Equatable {
         case id, prayer, dayKey, loggedAt, tier, xp, photoFilename, jamaat, placeTag, placeName
         case utcOffset, caption
         case latitude, longitude
+        case jamaatUnanswered, placePrecise
     }
 
     init(from decoder: Decoder) throws {
@@ -242,6 +276,8 @@ struct PrayerLog: Codable, Identifiable, Equatable {
         caption = (try? c.decodeIfPresent(String.self, forKey: .caption)) ?? nil
         latitude = (try? c.decodeIfPresent(Double.self, forKey: .latitude)) ?? nil
         longitude = (try? c.decodeIfPresent(Double.self, forKey: .longitude)) ?? nil
+        jamaatUnanswered = (try? c.decodeIfPresent(Bool.self, forKey: .jamaatUnanswered)) ?? nil
+        placePrecise = (try? c.decodeIfPresent(Bool.self, forKey: .placePrecise)) ?? nil
     }
 }
 
@@ -697,6 +733,17 @@ struct AppSettings: Codable {
     /// account, and your own photos to your iCloud. On by default once signed
     /// in; does nothing for a solo user with no account.
     var journeyBackup: Bool = true
+    /// 2026-11-28: show the circle your home AREA — the ~1 km grid square and
+    /// its neighbourhood name, never the house. nil = not asked yet (asked
+    /// once, on the first Home post); off until somebody says yes.
+    var shareHomeArea: Bool? = nil
+    /// The neighbourhood name of that square's centre ("Education Hill"),
+    /// looked up once when Home is saved or moves.
+    var homeAreaName: String? = nil
+    /// 2026-11-28: the Lock Screen countdown (Live Activity). On by default.
+    /// While it can actually reach you (iOS allows it, you're signed in), it
+    /// REPLACES the "prayer time" notification — never both.
+    var liveActivity: Bool = true
 
     init() {}
 
@@ -798,6 +845,9 @@ struct AppSettings: Codable {
         lastFixLongitude = (try? c.decodeIfPresent(Double.self, forKey: .lastFixLongitude)) ?? nil
         lastFixName = (try? c.decodeIfPresent(String.self, forKey: .lastFixName)) ?? nil
         journeyBackup = (try? c.decode(Bool.self, forKey: .journeyBackup)) ?? true
+        shareHomeArea = (try? c.decodeIfPresent(Bool.self, forKey: .shareHomeArea)) ?? nil
+        homeAreaName = (try? c.decodeIfPresent(String.self, forKey: .homeAreaName)) ?? nil
+        liveActivity = (try? c.decode(Bool.self, forKey: .liveActivity)) ?? true
     }
 }
 
@@ -967,6 +1017,9 @@ struct GridEntry: Identifiable {
     /// 2026-11-27: roughly where (~1 km) — masjid and on-the-go posts only.
     var latitude: Double? = nil
     var longitude: Double? = nil
+    /// 2026-11-28: the pin is exact (a masjid / named saved spot); otherwise
+    /// a ~1 km square — what the place map draws when the pill is tapped.
+    var placePrecise: Bool = false
 }
 
 enum GridCellState: Equatable {

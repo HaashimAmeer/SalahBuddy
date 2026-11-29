@@ -63,7 +63,8 @@ final class PostFieldsV5Tests: XCTestCase {
                             tier: .onTime, xp: 30, placeTag: .masjid,
                             caption: "  Asr with the aunties\nafter halaqa  ")
         let post: RemotePost = RemotePost.from(log: log, userID: user, circleID: circle,
-                                               placeLabel: "🕌 Masjid", photoPath: "a/b/c.jpg")
+                                               photoPath: "a/b/c.jpg")
+        XCTAssertEqual(post.placeLabel, "🕌 Masjid")
         XCTAssertEqual(post.caption, "Asr with the aunties after halaqa")
         XCTAssertEqual(post.placeKind, .masjid)
         XCTAssertEqual(post.photoPath, "a/b/c.jpg")
@@ -79,12 +80,19 @@ final class PostFieldsV5Tests: XCTestCase {
         XCTAssertNil(post.photoPath)
     }
 
-    func testAbsentFieldsAreOmittedNotSentAsNull() throws {
+    /// 2026-11-28: the EDITABLE fields go out as explicit nulls, because an
+    /// edit re-sends the post as an upsert and an upsert leaves any column it
+    /// doesn't name untouched — a removed caption or a home area somebody
+    /// stopped sharing would otherwise stay on the server.
+    func testClearedEditableFieldsAreSentAsNull() throws {
         let post = RemotePost(id: UUID(), userID: user, circleID: circle, dayKey: "2026-10-01",
                               prayer: .dhuhr, tier: .prayed, loggedAt: Date())
         let encoded: [String: Any] = try encodedObject(post)
-        XCTAssertNil(encoded["caption"])
-        XCTAssertNil(encoded["place_kind"])
+        for key in ["caption", "place_kind", "place_label", "place_lat", "place_lng"] {
+            XCTAssertTrue(encoded[key] is NSNull, "\(key) must be sent as null")
+        }
+        XCTAssertEqual(encoded["place_precise"] as? Bool, false)
+        XCTAssertNil(encoded["photo_path"], "the photo's path is never cleared by an edit")
     }
 
     func testReportCarriesTheCaption() throws {

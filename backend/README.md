@@ -1265,3 +1265,25 @@ The schema is created automatically in the **Development** environment by the
 first upload from a dev build; before an App Store release it must be
 **deployed to Production** in the CloudKit Console, or production builds will
 fail to save.
+
+## Live Activity push-to-start (2026-11-28)
+
+The Lock Screen card now starts even when the app is closed. Each signed-in
+phone uploads its next ~2 days of prayer windows (`set_upcoming_windows`,
+times only — no location), and a **pg_cron job every minute** calls
+`kick_live_activity_starts()`, which invokes the `live-start` edge function
+**only when somebody is due**: a window opened in the last 10 minutes, not
+posted, not resting, and the person has a push-to-start token. Claims are
+atomic (`claim_due_live_activity_starts`), so nobody is started twice, and a
+card the phone started itself is marked with `mark_window_started`.
+
+**One-time setup per project** (the migration can't hold secrets — this repo
+is public). In the SQL editor:
+
+```sql
+select vault.create_secret('https://<project-ref>.supabase.co', 'project_url');
+select vault.create_secret('<service role key>', 'service_role_key');
+```
+
+Until both exist the tick does nothing and says why in `cron.job_run_details`.
+Check it with `select public.kick_live_activity_starts();` (as service_role).

@@ -58,6 +58,20 @@ final class AppState: ObservableObject {
             // change a prayer time. `circleMode` is in the list because
             // `refresh` also applies the time-travel policy.
             if settings.affectsSchedule(comparedTo: oldValue) { refresh() }
+            // 2026-11-28: the Lock Screen countdown switched — end or start the
+            // card, tell the server, and swap the "prayer time" notification.
+            if settings.liveActivity != oldValue.liveActivity { refresh() }
+            // 2026-11-28: what a Home post may tell the circle changed.
+            let homeOf = { (s: AppSettings) in
+                SavedPlace.all(.home, in: s.savedPlaces).map { "\($0.latitude),\($0.longitude)" } }
+            if settings.shareHomeArea != oldValue.shareHomeArea
+                || settings.homeAreaName != oldValue.homeAreaName
+                || homeOf(settings) != homeOf(oldValue) {
+                if homeOf(settings) != homeOf(oldValue), settings.shareHomeArea == true {
+                    refreshHomeAreaName()
+                }
+                remirrorHomePosts()
+            }
             // v5 §7/§9-02: the widget photo setting lives in here too, and it
             // changes what `widget.json` is allowed to say. Unconditional
             // rather than another whitelist entry, because the write itself is
@@ -128,7 +142,55 @@ final class AppState: ObservableObject {
     /// is restored, so a prayer logged in the first second is still mirrored.
     func attachCircleSync(_ sync: CircleSync) {
         circleSync = sync
+        sync.homeArea = homeArea
         replayUnmirroredExcusedDays(to: sync)
+    }
+
+    // MARK: - Home area (2026-11-28)
+
+    /// Your home AREA, when you chose to share it: the saved Home pin (the
+    /// wire rounds it to the ~1 km grid) and that square's neighbourhood.
+    var homeArea: HomeArea? {
+        guard settings.shareHomeArea == true, let home = homeAnchor else { return nil }
+        return HomeArea(latitude: home.latitude, longitude: home.longitude,
+                        name: settings.homeAreaName)
+    }
+
+    /// The saved Home: the newest unnamed one, else any.
+    private var homeAnchor: SavedPlace? {
+        let homes = SavedPlace.all(.home, in: settings.savedPlaces)
+        return homes.filter { ($0.name ?? "").isEmpty }
+            .max { ($0.savedAt ?? .distantPast) < ($1.savedAt ?? .distantPast) } ?? homes.first
+    }
+
+    /// The first-Home-post question's answer, and the Settings switch.
+    func setShareHomeArea(_ on: Bool) {
+        settings.shareHomeArea = on
+        if on { refreshHomeAreaName() }
+    }
+
+    /// Look the square's neighbourhood up once — from the SQUARE's centre,
+    /// not the house, so the name says nothing the square doesn't.
+    func refreshHomeAreaName() {
+        guard let home = homeAnchor else { return }
+        let grid = RemotePost.rounded(home.latitude, home.longitude)
+        Task { [weak self] in
+            let name = await LocationProvider.areaName(latitude: grid.0, longitude: grid.1)
+            guard let self, let name, name != self.settings.homeAreaName else { return }
+            self.settings.homeAreaName = name
+        }
+    }
+
+    /// Re-send your Home posts still on the server (30 days) when what they
+    /// may say changed — sharing turned on or off, Home moved, the name came
+    /// in. Turning it OFF is what scrubs the area from posts already sent.
+    private func remirrorHomePosts() {
+        circleSync?.homeArea = homeArea
+        guard mirrorsToCircle, let sync = circleSync else { return }
+        let cutoff = AppClock.now.addingTimeInterval(-30 * 86_400)
+        for log in logs where log.placeTag == .home && log.loggedAt > cutoff && log.tier.isInWindow {
+            sync.postLogged(log, photoFilename: log.photoFilename, announce: false)
+        }
     }
 
     /// v4 Phase C FIX: rest days created before the engine existed.
@@ -192,12 +254,20 @@ final class AppState: ObservableObject {
         // render, before any network work has been attempted.
         circleSnapshot = CircleSnapshot.load()
         location.onUpdate = { [weak self] in self?.locationDidUpdate() }
+        AppState.current = self
         refresh()
     }
+
+    /// The live state, for the two UIKit entry points that have no SwiftUI
+    /// environment: a background refresh and a quiet push (2026-11-28).
+    static weak var current: AppState?
 
     /// A fix (or a place name) landed. Remember it when it moved the city,
     /// which refreshes through `settings.didSet`; otherwise just refresh.
     private func locationDidUpdate() {
+        // 2026-11-28: a fresh fix after a time-zone change — the times are
+        // right again, so pushes and reminders resume (refresh below).
+        if location.deviceCoordinate != nil { TravelPause.end() }
         if let coord = location.deviceCoordinate {
             let recorded = settings.lastFixLatitude.flatMap { lat in
                 settings.lastFixLongitude.map { CLLocationCoordinate2D(latitude: lat, longitude: $0) }
@@ -446,16 +516,23 @@ final class AppState: ObservableObject {
     /// In-window logging path. The UI guarantees a photo; nil is tolerated
     /// (photo-save failure must never lose the prayer). If the window already
     /// passed this also handles the qada path (photo/jamaat are dropped).
+    ///
+    /// 2026-11-28: `capturedAt` is when the in-app camera took the photo. The
+    /// tier is judged at THAT moment, so the time spent on the form (or
+    /// leaving it for after prayer) costs nothing. See `lockedTime`.
     func log(_ prayer: Prayer, photoFilename: String? = nil, jamaat: Bool = false,
-             placeTag: PlaceTag? = nil, placeName: String? = nil, caption: String? = nil) {
-        guard let target = targetWindow(for: prayer) else { return }            // not computable / upcoming
+             placeTag: PlaceTag? = nil, placeName: String? = nil, caption: String? = nil,
+             capturedAt: Date? = nil, jamaatUnanswered: Bool = false) {
+        let when = Self.lockedTime(capturedAt, now: AppClock.now)
+        guard let target = targetWindow(for: prayer, at: when) else { return }  // not computable / upcoming
         guard !hasLog(prayer: prayer, dayKey: target.dayKey) else { return }    // double-log = no-op
-        guard let tier = GameEngine.tier(for: target.window, at: AppClock.now) else { return } // window not open yet
+        guard let tier = GameEngine.tier(for: target.window, at: when) else { return } // window not open yet
 
         let snapshot = preLogSnapshot(dayKey: target.dayKey)
         let entry = buildLog(prayer: prayer, dayKey: target.dayKey, tier: tier,
                              photoFilename: photoFilename, jamaat: jamaat,
-                             placeTag: placeTag, placeName: placeName, caption: caption)
+                             placeTag: placeTag, placeName: placeName, caption: caption,
+                             at: when, jamaatUnanswered: jamaatUnanswered)
         logs.append(entry)
         finalizeLogging(added: [entry], snapshot: snapshot,
                         celebrationPrayer: prayer, celebrationTier: tier, dayKey: target.dayKey,
@@ -468,13 +545,16 @@ final class AppState: ObservableObject {
     /// share the photo; each computes its own (Jumma-aware) congregation bonus.
     func logCombined(lead: Prayer, photoFilename: String? = nil, jamaat: Bool = false,
                      placeTag: PlaceTag? = nil, placeName: String? = nil,
-                     caption: String? = nil) {
+                     caption: String? = nil, capturedAt: Date? = nil,
+                     jamaatUnanswered: Bool = false) {
+        let when = Self.lockedTime(capturedAt, now: AppClock.now)
         guard let follow = TravelPairs.partner(of: lead),
               TravelPairs.lead(of: lead) == lead,
               let combined = combinedWindow(lead: lead),
-              let tier = GameEngine.tier(for: combined, at: AppClock.now) else {
+              let tier = GameEngine.tier(for: combined, at: when) else {
             log(lead, photoFilename: photoFilename, jamaat: jamaat,
-                placeTag: placeTag, placeName: placeName, caption: caption)
+                placeTag: placeTag, placeName: placeName, caption: caption,
+                capturedAt: capturedAt, jamaatUnanswered: jamaatUnanswered)
             return
         }
         let dayKey = todaySchedule?.dayKey ?? todayKey
@@ -485,7 +565,8 @@ final class AppState: ObservableObject {
             added.append(buildLog(prayer: prayer, dayKey: dayKey, tier: tier,
                                   photoFilename: photoFilename, jamaat: jamaat,
                                   placeTag: placeTag, placeName: placeName,
-                                  caption: caption))
+                                  caption: caption, at: when,
+                                  jamaatUnanswered: jamaatUnanswered))
         }
         guard !added.isEmpty else { return }
         logs.append(contentsOf: added)
@@ -510,7 +591,8 @@ final class AppState: ObservableObject {
     private func buildLog(prayer: Prayer, dayKey: String, tier: LogTier,
                           photoFilename: String?, jamaat: Bool,
                           placeTag: PlaceTag?, placeName: String?,
-                          caption: String? = nil) -> PrayerLog {
+                          caption: String? = nil, at when: Date = AppClock.now,
+                          jamaatUnanswered: Bool = false) -> PrayerLog {
         let inWindow = tier.isInWindow
         let normalizedPhoto: String? = {
             guard inWindow, let name = photoFilename, !name.isEmpty else { return nil }
@@ -519,19 +601,71 @@ final class AppState: ObservableObject {
         let countsJamaat = inWindow && jamaat
         let countsPlace: PlaceTag? = inWindow ? placeTag : nil
         if let tag = countsPlace { rememberPlaceIfNeeded(tag) }
-        let spot = countsPlace.flatMap { coordinate(for: $0, name: placeName) }
+        let spot = countsPlace.flatMap { resolvePlace($0, name: placeName) }
         // v3.8: jamaat is a floor (counts as on-time), not an additive bonus.
         let xp = GameEngine.prayerXP(tier: tier, jamaat: countsJamaat)
         return PrayerLog(id: UUID(), prayer: prayer, dayKey: dayKey,
-                         loggedAt: AppClock.now, tier: tier, xp: xp,
+                         loggedAt: when, tier: tier, xp: xp,
                          photoFilename: normalizedPhoto, jamaat: countsJamaat,
                          placeTag: countsPlace,
-                         placeName: countsPlace == .onTheGo ? placeName : nil,
+                         placeName: spot?.name ?? (countsPlace == .onTheGo ? placeName : nil),
                          utcOffset: AppClock.utcOffsetSeconds,
                          // v5: a caption belongs to a photo, so it goes where
                          // the photo goes — a lapse into qada drops both.
                          caption: inWindow ? PrayerLog.normalizedCaption(caption) : nil,
-                         latitude: spot?.latitude, longitude: spot?.longitude)
+                         latitude: spot?.latitude, longitude: spot?.longitude,
+                         // Only an in-window post with jamaat still open
+                         // gets asked later; a "yes" already answered it.
+                         jamaatUnanswered: inWindow && jamaatUnanswered && !jamaat ? true : nil,
+                         placePrecise: spot?.precise == true ? true : nil)
+    }
+
+    /// Where a tagged prayer was, and whether it is a SAVED public place
+    /// friends may see exactly (2026-11-28) — see `RemotePost.sharedPlace`.
+    ///
+    /// - Masjid: a saved masjid named here, or the nearest saved one within
+    ///   2 km of where you are → that masjid's own pin and name, precise.
+    /// - On the go: ONLY a saved spot you picked by name → its pin, precise.
+    ///   Never matched by proximity: "wherever I happened to be" must not
+    ///   silently become a named, exact place.
+    /// - Otherwise the old `coordinate(for:name:)` answer, never precise.
+    struct ResolvedPlace { let latitude: Double; let longitude: Double
+                           let name: String?; let precise: Bool }
+    func resolvePlace(_ tag: PlaceTag, name: String?) -> ResolvedPlace? {
+        let saved = SavedPlace.all(tag, in: settings.savedPlaces)
+        func named(_ p: SavedPlace) -> String? {
+            let n = (p.name ?? "").trimmingCharacters(in: .whitespaces)
+            return n.isEmpty ? nil : n
+        }
+        if let name, !name.isEmpty,
+           let match = saved.first(where: { $0.displayName == name || $0.name == name }) {
+            let shareable = (tag == .masjid || tag == .onTheGo) && named(match) != nil
+            return ResolvedPlace(latitude: match.latitude, longitude: match.longitude,
+                                 name: named(match) ?? (tag == .onTheGo ? name : nil),
+                                 precise: shareable)
+        }
+        if tag == .masjid, let here = location.deviceCoordinate,
+           let near = saved.min(by: {
+               $0.distanceMeters(latitude: here.latitude, longitude: here.longitude)
+                   < $1.distanceMeters(latitude: here.latitude, longitude: here.longitude)
+           }), near.distanceMeters(latitude: here.latitude, longitude: here.longitude) < 2_000 {
+            return ResolvedPlace(latitude: near.latitude, longitude: near.longitude,
+                                 name: named(near), precise: named(near) != nil)
+        }
+        guard let spot = coordinate(for: tag, name: name) else { return nil }
+        return ResolvedPlace(latitude: spot.latitude, longitude: spot.longitude,
+                             name: nil, precise: false)
+    }
+
+    /// The moment a post is judged at (2026-11-28): the in-app camera's
+    /// shutter time when there is one, else now. Clamped so it can never be
+    /// in the future or more than `maxCaptureAge` old — the sheet only lives
+    /// that long in practice, and anything older is not "a quick snap".
+    nonisolated static let maxCaptureAge: TimeInterval = 3 * 3600
+    nonisolated static func lockedTime(_ capturedAt: Date?, now: Date) -> Date {
+        guard let capturedAt, capturedAt <= now,
+              now.timeIntervalSince(capturedAt) <= maxCaptureAge else { return now }
+        return capturedAt
     }
 
     /// Where a tagged prayer was: the saved place it names (by name, else the
@@ -842,16 +976,87 @@ final class AppState: ObservableObject {
         if log.placeTag != placeTag || log.placeName != placeName {
             // A new place moves the pin (the device's position now is only a
             // fallback, and a poor one for a post made hours ago).
-            let spot = placeTag.flatMap { coordinate(for: $0, name: placeName) }
+            let spot = placeTag.flatMap { resolvePlace($0, name: placeName) }
             log.latitude = spot?.latitude
             log.longitude = spot?.longitude
+            log.placePrecise = spot?.precise == true ? true : nil
+            log.placeName = placeTag == nil ? nil : (spot?.name ?? placeName)
         }
         log.placeTag = placeTag
-        log.placeName = placeTag == nil ? nil : placeName
         logs[i] = log
         persist()
         if mirrorsToCircle, let sync = circleSync {
             sync.postLogged(log, photoFilename: log.photoFilename, announce: false)
+        }
+    }
+
+    // MARK: - Jamaat after posting (2026-11-28)
+
+    /// When the window a log belongs to closes — the deadline for changing
+    /// its jamaat answer. Nil when the schedule can't say (an older day).
+    func windowEnd(for log: PrayerLog) -> Date? {
+        if log.dayKey == todayKey, let w = todaySchedule?.window(for: log.prayer) {
+            // A travel pair is judged against the combined window, so its
+            // lead stays open until the partner's window ends.
+            if let follow = TravelPairs.partner(of: log.prayer), TravelPairs.lead(of: log.prayer) == log.prayer,
+               let partner = logs.first(where: { $0.dayKey == log.dayKey && $0.prayer == follow
+                   && $0.photoFilename != nil && $0.photoFilename == log.photoFilename }),
+               let fw = todaySchedule?.window(for: partner.prayer) {
+                return max(w.end, fw.end)
+            }
+            return w.end
+        }
+        if log.prayer == .isha, log.dayKey == previousDayKey, let prev = previousIshaWindow {
+            return prev.end
+        }
+        return nil
+    }
+
+    /// Jamaat can be changed on an in-window post until its window closes.
+    func jamaatEditable(_ log: PrayerLog, now: Date = AppClock.now) -> Bool {
+        guard log.tier.isInWindow, let end = windowEnd(for: log) else { return false }
+        return now < end
+    }
+
+    /// Your own posts whose jamaat question is still open, and still
+    /// answerable — what Today asks about.
+    func openJamaatQuestion(prayer: Prayer, dayKey: String) -> PrayerLog? {
+        logs.first { $0.prayer == prayer && $0.dayKey == dayKey
+            && $0.jamaatUnanswered == true && jamaatEditable($0) }
+    }
+
+    /// Answer (or change) jamaat on a post. XP moves by the difference, the
+    /// way a log would have scored with that answer at the time — jamaat is a
+    /// floor, so on an on-time post it changes nothing but the label. A travel
+    /// pair shares one photo and one answer, so both halves move together.
+    func setJamaat(id: UUID, _ value: Bool) {
+        guard let log = logs.first(where: { $0.id == id }), jamaatEditable(log) else { return }
+        let group = logs.indices.filter { i in
+            logs[i].id == id || (logs[i].dayKey == log.dayKey && log.photoFilename != nil
+                                 && logs[i].photoFilename == log.photoFilename)
+        }
+        var delta = 0
+        var changed: [PrayerLog] = []
+        for i in group {
+            var entry = logs[i]
+            let xp = GameEngine.prayerXP(tier: entry.tier, jamaat: value)
+            delta += xp - entry.xp
+            entry.xp = xp
+            entry.jamaat = value
+            entry.jamaatUnanswered = nil
+            logs[i] = entry
+            changed.append(entry)
+        }
+        profile.totalXP = max(0, profile.totalXP + delta)
+        persist()
+        NotificationManager.shared.reschedule()     // drops the pending reminder
+        if mirrorsToCircle, let sync = circleSync {
+            // Upsert the row again (same id, same photo object): friends'
+            // phones re-derive this prayer's XP from `jamaat` on their next pull.
+            for entry in changed {
+                sync.postLogged(entry, photoFilename: entry.photoFilename,
+                                travelCombined: changed.count > 1, announce: false)
+            }
         }
     }
 
@@ -927,8 +1132,23 @@ final class AppState: ObservableObject {
 
     func setTraveling(_ on: Bool) {
         guard settings.isTraveling != on else { return }
+        if on { TravelHome.travelStarted(now: AppClock.now) } else { TravelHome.travelEnded() }
         settings.isTraveling = on   // didSet persists + refreshes + reschedules
         objectWillChange.send()
+    }
+
+    /// 2026-11-28: travelling, but back — near a saved Home (within 80 km),
+    /// or in the time zone you left. Today then offers to switch it off.
+    func looksHomeWhileTraveling() -> Bool {
+        guard settings.isTraveling else { return false }
+        let nearHome: Bool = location.deviceCoordinate.map { coord in
+            SavedPlace.all(.home, in: settings.savedPlaces).contains {
+                $0.distanceMeters(latitude: coord.latitude, longitude: coord.longitude) <= 80_000
+            }
+        } ?? false
+        return TravelHome.looksHome(nearSavedHome: nearHome,
+                                    currentOffset: AppClock.utcOffsetSeconds,
+                                    homeOffset: TravelHome.homeOffset)
     }
 
     /// Auto-suggest travel mode: you've saved a Home and you're currently far
@@ -1634,6 +1854,11 @@ final class AppState: ObservableObject {
     /// An invite link's code (`salahbuddy://join?code=ABC234`), waiting for
     /// the join screen — onboarding's circle step or the Circle tab.
     @Published var pendingJoinCode: String?
+    /// 2026-11-28: the Live Activity's Post button (`salahbuddy://post?prayer=isha`)
+    /// — Today opens the camera for that prayer's open window.
+    @Published var pendingPostPrayer: Prayer?
+
+    static func postLink(_ prayer: Prayer) -> String { "salahbuddy://post?prayer=\(prayer.rawValue)" }
 
     /// The invite link for a circle code — what the share sheet sends.
     static func inviteLink(code: String) -> String { "salahbuddy://join?code=\(code)" }
@@ -1652,6 +1877,13 @@ final class AppState: ObservableObject {
     /// `AuthService` — Google's OAuth callback comes through the same door.
     @discardableResult
     func handleDeepLink(_ url: URL) -> Bool {
+        if url.scheme == "salahbuddy", url.host == "post",
+           let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+               .queryItems?.first(where: { $0.name == "prayer" })?.value,
+           let prayer = Prayer(rawValue: raw) {
+            pendingPostPrayer = prayer
+            return true
+        }
         if let code = Self.joinCode(from: url) {
             pendingJoinCode = code
             return true
@@ -1772,22 +2004,30 @@ final class AppState: ObservableObject {
             entries.append(GridEntry(id: entryID,
                                      member: member, state: result.state,
                                      placeLabel: result.placeLabel, caption: caption,
-                                     latitude: spot?.latitude, longitude: spot?.longitude))
+                                     latitude: spot?.latitude, longitude: spot?.longitude,
+                                     placePrecise: spot != nil
+                                        && source.spotIsPrecise(forMember: member.id, prayer: prayer,
+                                                                dayKey: dayKey, window: window,
+                                                                asOf: now)))
         }
 
         let myState: GridEntryState
         var myPlaceLabel: String? = nil
         var myCaption: String? = nil
         var mySpot: (lat: Double, lng: Double)? = nil
+        var myPrecise = false
         if let myLog = cellLog(prayer: prayer, dayKey: dayKey) {
             if myLog.tier.isInWindow {
-                // The same rounded, masjid/on-the-go-only spot your circle
-                // gets — so your pin on the Circle map matches theirs.
-                mySpot = RemotePost.sharedCoordinate(of: myLog)
+                // EXACTLY what your circle gets (2026-11-28: exact for a saved
+                // masjid or named spot, your home area if you share it) — so
+                // your pin on the Circle map matches theirs.
+                let shared = RemotePost.sharedPlace(of: myLog, homeArea: homeArea)
+                if let lat = shared.latitude, let lng = shared.longitude { mySpot = (lat, lng) }
+                myPrecise = shared.precise
                 let content: PostContent = myLog.photoFilename.map { .photo(filename: $0) }
                     ?? .illustration(seed: BuddySimulator.seed(name: "you", dayKey: dayKey, prayer: prayer))
                 myState = .posted(content, tier: myLog.tier, at: myLog.loggedAt)
-                myPlaceLabel = Self.placeLabel(for: myLog)
+                myPlaceLabel = shared.label
                 myCaption = myLog.caption
             } else {
                 myState = .qada(at: myLog.loggedAt)
@@ -1803,7 +2043,8 @@ final class AppState: ObservableObject {
         entries.append(GridEntry(id: myEntryID,
                                  member: youMember, state: myState, placeLabel: myPlaceLabel,
                                  caption: myCaption,
-                                 latitude: mySpot?.lat, longitude: mySpot?.lng))
+                                 latitude: mySpot?.lat, longitude: mySpot?.lng,
+                                 placePrecise: myPrecise))
         return entries
     }
 
@@ -1877,6 +2118,17 @@ final class AppState: ObservableObject {
     /// Save a place the person named and located by hand (address search or
     /// "where I am now") — the manual twin of `rememberPlaceIfNeeded`.
     @discardableResult
+    /// The saved, NAMED masjid you are standing near (within 2 km), if any —
+    /// what the Masjid chip names itself after (2026-11-28).
+    func nearbySavedMasjid() -> SavedPlace? {
+        guard let here = location.deviceCoordinate else { return nil }
+        return SavedPlace.all(.masjid, in: settings.savedPlaces)
+            .filter { !($0.name ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
+            .map { ($0, $0.distanceMeters(latitude: here.latitude, longitude: here.longitude)) }
+            .filter { $0.1 < 2_000 }
+            .min { $0.1 < $1.1 }?.0
+    }
+
     func addPlace(tag: PlaceTag, name: String, latitude: Double, longitude: Double) -> SavedPlace {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName: String? = trimmed.isEmpty ? nil : trimmed
@@ -1923,13 +2175,11 @@ final class AppState: ObservableObject {
         settings.savedPlaces = []
     }
 
-    /// "🏠 Home" / "📍 Capitol Hill" pill text for a log's place, if tagged.
+    /// "🏠 Home" / "🕌 Al-Noor" / "📍 Capitol Hill" pill text for one of YOUR
+    /// logs, as YOU see it — saved names included. What friends get is
+    /// `RemotePost.sharedPlace`, which this matches except for Home's area.
     static func placeLabel(for log: PrayerLog) -> String? {
-        guard let tag = log.placeTag else { return nil }
-        if tag == .onTheGo, let name = log.placeName, !name.isEmpty {
-            return "\(tag.emoji) \(name)"
-        }
-        return "\(tag.emoji) \(tag.displayName)"
+        RemotePost.sharedPlace(of: log).label
     }
 
     /// Counts per place tag across all your in-window logs (Journey "Places").
@@ -2533,6 +2783,13 @@ final class AppState: ObservableObject {
     /// removes a penalty, never grants a day.
     private func noteTimeZoneIfChanged() {
         let current = AppClock.utcOffsetSeconds
+        // 2026-11-28: ANY time-zone change while the schedule follows the
+        // phone means the times on file may be for the place you left. Until a
+        // fresh fix arrives, nothing is pushed or reminded at those times.
+        if let previous = profile.lastSeenUTCOffset, previous != current {
+            TravelHome.noteChange(from: previous, at: AppClock.now)
+            if settings.useDeviceLocation { TravelPause.begin() }
+        }
         defer {
             if profile.lastSeenUTCOffset != current {
                 profile.lastSeenUTCOffset = current
@@ -2577,6 +2834,17 @@ final class AppState: ObservableObject {
             previousDayKey = AppClock.dayKey(for: yesterday)
             previousIshaWindow = schedule(forDayKey: previousDayKey)?.window(for: .isha)
         }
+
+        // 2026-11-28: the server's copy of the next two days of windows, for
+        // Live Activity push-to-start (times only; skipped when unchanged).
+        let upcoming = [previousDayKey, todayKey,
+                        calendar.date(byAdding: .day, value: 1, to: now).map { AppClock.dayKey(for: $0) }]
+            .compactMap { $0 }.compactMap { schedule(forDayKey: $0) }
+            .map { isTraveling ? $0.combinedForTravel() : $0 }
+        // Off — or paused after a time-zone change until a fresh fix — sends an
+        // empty list, so the server starts nothing at the old place's times.
+        UpcomingWindows.sync(settings.liveActivity && !TravelPause.isActive
+                             ? UpcomingWindows.items(schedules: upcoming, now: now) : [])
 
         // v3.2: while a "can't pray" break is active, every day it touches is
         // auto-excused (incl. days that elapsed since the last open).
@@ -2819,8 +3087,15 @@ final class AppState: ObservableObject {
     func publishWidgetSnapshot(reloadTimelines: Bool = false) {
         let now: Date = AppClock.now
         let carryOver: (window: PrayerWindow, dayKey: String)? = liveCarryOverIsha()
+        // 2026-11-28: in travel mode the home screen and Lock Screen follow the
+        // COMBINED windows (Dhuhr + Asr as one), as Today does.
         let target: (window: PrayerWindow, dayKey: String)? =
-            WidgetSnapshotBuilder.window(in: todaySchedule, carryOver: carryOver, now: now)
+            WidgetSnapshotBuilder.window(in: isTraveling ? todaySchedule?.combinedForTravel() : todaySchedule,
+                                         carryOver: carryOver, now: now)
+        let combinedWith: Prayer? = isTraveling
+            ? target.flatMap { t in TravelPairs.lead(of: t.window.prayer) == t.window.prayer
+                ? TravelPairs.partner(of: t.window.prayer) : nil }
+            : nil
         // Whether the window we landed on is yesterday's isha. The builder
         // cannot tell from the tuple (a dayKey is not a provenance) and the
         // nudge gate has to know: the Today screen refuses to nudge in that
@@ -2863,7 +3138,8 @@ final class AppState: ObservableObject {
             // §9-02's setting. `.namesAndTier` is applied by the builder (no
             // `thumb` is written at all); `.blurred` rides into the file for
             // the extension to apply. See `WidgetPhotoStyle`.
-            photoStyle: settings.widgetPhotoStyle)
+            photoStyle: settings.widgetPhotoStyle,
+            combinedWith: combinedWith)
 
         // v5 §6 (P4): the Lock Screen, from the SAME snapshot at the SAME
         // instant. Deriving it separately is how two surfaces on one phone come
@@ -2872,7 +3148,8 @@ final class AppState: ObservableObject {
         // It is outside the changed-content check on purpose: an activity has
         // to be STARTED when the window opens and ENDED when it closes, and
         // both of those are moments when the file's content has not moved.
-        LiveActivityController.shared.apply(snapshot: snapshot, now: now)
+        LiveActivityController.shared.apply(snapshot: settings.liveActivity ? snapshot : nil,
+                                            now: now)
 
         if publishedWidgetSnapshot?.hasSameContent(as: snapshot) != true {
             // The memo records what is ON DISK, so it is only earned by a write

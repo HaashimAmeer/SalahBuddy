@@ -53,12 +53,18 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         var dayKey: String
         var opensAt: Date
         var endsAt: Date
+        /// 2026-11-28: travel mode's combined pair ("Dhuhr + Asr"). Optional
+        /// so an older file decodes.
+        var combinedWith: Prayer? = nil
     }
 
     struct You: Codable, Equatable, Sendable {
         /// Logged this window — in-window or made up, both mean "prayed".
         var logged: Bool
         var streak: Int
+        /// 2026-11-28: you are resting this window (a break / excused day).
+        /// Optional so an older file decodes; nil reads as false.
+        var resting: Bool? = nil
     }
 
     struct Circle: Codable, Equatable, Sendable {

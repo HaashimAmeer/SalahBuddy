@@ -224,6 +224,9 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
     /// what `from(log:)` already does. Inside the INSERT grant.
     var placeLat: Double?
     var placeLng: Double?
+    /// 2026-11-28: the pin is a saved masjid's or a named saved spot's own,
+    /// shared exactly. Otherwise the server requires it rounded (~1 km).
+    var placePrecise: Bool = false
 
     /// The SERVER's `updated_at`, decoded and never encoded (rule 2).
     ///
@@ -244,7 +247,7 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
          travelCombined: Bool = false, utcOffset: Int? = nil,
          placeKind: PlaceTag? = nil, caption: String? = nil,
          placeLat: Double? = nil, placeLng: Double? = nil,
-         updatedAt: Date? = nil) {
+         placePrecise: Bool = false, updatedAt: Date? = nil) {
         self.id = id
         self.userID = userID
         self.circleID = circleID
@@ -261,6 +264,7 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
         self.caption = caption
         self.placeLat = placeLat
         self.placeLng = placeLng
+        self.placePrecise = placePrecise
         self.updatedAt = updatedAt
     }
 
@@ -281,6 +285,7 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
         case caption
         case placeLat = "place_lat"
         case placeLng = "place_lng"
+        case placePrecise = "place_precise"
         case updatedAt = "updated_at"
     }
 
@@ -302,6 +307,7 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
         caption = (try? c.decodeIfPresent(String.self, forKey: .caption)) ?? nil
         placeLat = (try? c.decodeIfPresent(Double.self, forKey: .placeLat)) ?? nil
         placeLng = (try? c.decodeIfPresent(Double.self, forKey: .placeLng)) ?? nil
+        placePrecise = (try? c.decodeIfPresent(Bool.self, forKey: .placePrecise)) ?? false
         updatedAt = (try? c.decodeIfPresent(Date.self, forKey: .updatedAt)) ?? nil
     }
 
@@ -319,14 +325,20 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
         try c.encode(tier, forKey: .tier)
         try c.encode(loggedAt, forKey: .loggedAt)
         try c.encode(jamaat, forKey: .jamaat)
-        try c.encodeIfPresent(placeLabel, forKey: .placeLabel)
+        // 2026-11-28: the EDITABLE fields go out as explicit nulls when
+        // empty. A post is re-sent as an upsert when it is edited, and an
+        // upsert only touches the columns it names — so a removed caption, a
+        // cleared place, or a home area somebody stopped sharing would stay on
+        // the server if its key were simply left out.
+        try c.encode(placeLabel, forKey: .placeLabel)
         try c.encodeIfPresent(photoPath, forKey: .photoPath)
         try c.encode(travelCombined, forKey: .travelCombined)
         try c.encodeIfPresent(utcOffset, forKey: .utcOffset)
-        try c.encodeIfPresent(placeKind, forKey: .placeKind)
-        try c.encodeIfPresent(caption, forKey: .caption)
-        try c.encodeIfPresent(placeLat, forKey: .placeLat)
-        try c.encodeIfPresent(placeLng, forKey: .placeLng)
+        try c.encode(placeKind, forKey: .placeKind)
+        try c.encode(caption, forKey: .caption)
+        try c.encode(placeLat, forKey: .placeLat)
+        try c.encode(placeLng, forKey: .placeLng)
+        try c.encode(placePrecise, forKey: .placePrecise)
     }
 
     /// A synced post, as `GameEngine` sees it. This is the whole trick behind
@@ -342,7 +354,8 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
         return PrayerLog(id: id, prayer: prayer, dayKey: dayKey, loggedAt: loggedAt,
                          tier: tier, xp: postedXP, photoFilename: nil, jamaat: jamaat,
                          placeTag: placeKind, placeName: nil, utcOffset: utcOffset,
-                         caption: caption, latitude: placeLat, longitude: placeLng)
+                         caption: caption, latitude: placeLat, longitude: placeLng,
+                         placePrecise: placePrecise ? true : nil)
     }
 
     /// What `GameEngine` says this post is worth — run here so a buddy's row is
@@ -371,32 +384,104 @@ struct RemotePost: Codable, Equatable, Sendable, Identifiable {
     /// and `travelCombined` by the caller, because a `PrayerLog` alone doesn't
     /// know it was half of a travel pair.
     static func from(log: PrayerLog, userID: UUID, circleID: UUID,
-                     placeLabel: String? = nil, photoPath: String? = nil,
-                     travelCombined: Bool = false) -> RemotePost {
+                     photoPath: String? = nil, travelCombined: Bool = false,
+                     homeArea: HomeArea? = nil) -> RemotePost {
         // A forgotten log is bare on the server (posts_forgot_is_bare), and a
         // caption outside posts_caption_shape would be refused on every drain
         // forever — so both rules are applied here, at the one door.
         let bare: Bool = log.tier == .forgot
-        let shared = sharedCoordinate(of: log)
+        let place = sharedPlace(of: log, homeArea: homeArea)
         return RemotePost(id: log.id, userID: userID, circleID: circleID, dayKey: log.dayKey,
                           prayer: log.prayer, tier: log.tier, loggedAt: log.loggedAt,
-                          jamaat: log.jamaat, placeLabel: placeLabel,
+                          jamaat: log.jamaat, placeLabel: place.label,
                           photoPath: bare ? nil : photoPath,
                           travelCombined: travelCombined, utcOffset: log.utcOffset,
                           placeKind: log.placeTag,
                           caption: bare ? nil : PrayerLog.normalizedCaption(log.caption),
-                          placeLat: shared?.lat, placeLng: shared?.lng)
+                          placeLat: place.latitude, placeLng: place.longitude,
+                          placePrecise: place.precise)
     }
 
-    /// What of a log's location may leave the device: nothing for Home, Work
-    /// or an untagged post; for a masjid or an on-the-go spot, the coordinate
-    /// rounded to two decimal places (~1 km).
-    static func sharedCoordinate(of log: PrayerLog) -> (lat: Double, lng: Double)? {
-        guard let tag = log.placeTag, tag == .masjid || tag == .onTheGo,
-              let lat = log.latitude, let lng = log.longitude,
-              (-90...90).contains(lat), (-180...180).contains(lng) else { return nil }
-        return ((lat * 100).rounded() / 100, (lng * 100).rounded() / 100)
+    /// Everything of a post's place that leaves the device — the ONE rule
+    /// (2026-11-28), enforced again by the posts table's CHECKs:
+    ///
+    /// | Tag | Label friends see | Location |
+    /// |---|---|---|
+    /// | Masjid, saved pin | 🕌 MAPS Redmond | exact (the masjid's saved pin) |
+    /// | Masjid, otherwise | 🕌 Masjid | ~1 km |
+    /// | On the go, a saved NAMED spot | 📌 UW prayer room | exact (its saved pin) |
+    /// | On the go | 📍 Capitol Hill | ~1 km |
+    /// | Home, area shared | 🏠 Home · Education Hill | the ~1 km grid square |
+    /// | Home | 🏠 Home | none |
+    /// | Work | 💼 Work | none |
+    ///
+    /// An exact pin is only ever a SAVED place's own (`placePrecise`), never
+    /// the phone's fix — it says what a public map would.
+    struct SharedPlace: Equatable {
+        var label: String?
+        var latitude: Double?
+        var longitude: Double?
+        var precise: Bool = false
     }
+
+    static func sharedPlace(of log: PrayerLog, homeArea: HomeArea? = nil) -> SharedPlace {
+        guard let tag = log.placeTag else { return SharedPlace() }
+        let name = log.placeName.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+        let coordinate: (Double, Double)? = {
+            guard let lat = log.latitude, let lng = log.longitude,
+                  (-90...90).contains(lat), (-180...180).contains(lng) else { return nil }
+            return (lat, lng)
+        }()
+        switch tag {
+        case .work:
+            return SharedPlace(label: "\(tag.emoji) \(tag.displayName)")
+        case .home:
+            guard let area = homeArea else {
+                return SharedPlace(label: "\(tag.emoji) \(tag.displayName)")
+            }
+            let grid = rounded(area.latitude, area.longitude)
+            let label = area.name.map { "\(tag.emoji) \(tag.displayName) · \($0)" }
+                ?? "\(tag.emoji) \(tag.displayName)"
+            return SharedPlace(label: label, latitude: grid.0, longitude: grid.1)
+        case .masjid:
+            if log.placePrecise == true, let name, let (lat, lng) = coordinate {
+                return SharedPlace(label: "\(tag.emoji) \(name)", latitude: lat, longitude: lng,
+                                   precise: true)
+            }
+            let fuzzy = coordinate.map { rounded($0.0, $0.1) }
+            return SharedPlace(label: "\(tag.emoji) \(tag.displayName)",
+                               latitude: fuzzy?.0, longitude: fuzzy?.1)
+        case .onTheGo:
+            if log.placePrecise == true, let name, let (lat, lng) = coordinate {
+                return SharedPlace(label: "\(PlaceTag.savedSpotEmoji) \(name)",
+                                   latitude: lat, longitude: lng, precise: true)
+            }
+            let fuzzy = coordinate.map { rounded($0.0, $0.1) }
+            return SharedPlace(label: "\(tag.emoji) \(name ?? tag.displayName)",
+                               latitude: fuzzy?.0, longitude: fuzzy?.1)
+        }
+    }
+
+    /// The ~1 km grid: two decimal places, the same squares every time.
+    static func rounded(_ lat: Double, _ lng: Double) -> (Double, Double) {
+        ((lat * 100).rounded() / 100, (lng * 100).rounded() / 100)
+    }
+
+    /// The pin your own Circle-map entry uses — exactly what friends get.
+    static func sharedCoordinate(of log: PrayerLog, homeArea: HomeArea? = nil) -> (lat: Double, lng: Double)? {
+        let p = sharedPlace(of: log, homeArea: homeArea)
+        guard let lat = p.latitude, let lng = p.longitude else { return nil }
+        return (lat, lng)
+    }
+}
+
+/// Where somebody's home AREA is, when they chose to share it (2026-11-28):
+/// their saved Home pin, which `sharedPlace` rounds to the grid before it
+/// goes anywhere, and the neighbourhood name of that square.
+struct HomeArea: Equatable, Sendable {
+    let latitude: Double
+    let longitude: Double
+    let name: String?
 }
 
 // MARK: - excused_days

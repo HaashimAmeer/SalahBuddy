@@ -68,7 +68,9 @@ begin
            ('journey_state',     'DELETE,SELECT'),
            ('journey_logs',      'DELETE,SELECT'),
            -- 20261127000400: "Say salam" — read your own, written by RPC only.
-           ('salams',            'SELECT')
+           ('salams',            'SELECT'),
+           -- 20261128000200: your own upcoming prayer times, written by RPC.
+           ('upcoming_windows',  'DELETE,SELECT')
   );
   if v_bad is not null then
     raise exception 'authenticated holds unexpected table privileges: %', v_bad;

@@ -213,6 +213,7 @@ struct CircleSettingsSheet: View {
                 .buttonStyle(.pressable)
 
                 Button {
+                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
                     Task { await leave() }
                 } label: {
                     Text(isLeaving ? "Leaving…" : "Leave")

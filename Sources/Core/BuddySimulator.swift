@@ -143,6 +143,14 @@ enum BuddySimulator {
         }
     }
 
+    /// 2026-11-28: demo masjids have names, as real saved ones do — one of
+    /// three per post, from the same seed the pin uses, so a name and its pin
+    /// always agree and two buddies at "Masjid Al-Noor" share one pin.
+    static let demoMasjids = ["Masjid Al-Noor", "Masjid Al-Huda", "Islamic Center"]
+    static func demoMasjidName(seed: UInt64) -> String {
+        demoMasjids[Int(seed % 3)]
+    }
+
     /// v5: a deterministic caption for a buddy's post (~75% have one, so the demo
     /// feed shows what captions look like).
     /// Shifted bits, so it is not correlated with `placeTag(seed:)`.

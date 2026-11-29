@@ -120,8 +120,11 @@ final class CircleSeamTests: XCTestCase {
                                    .posted(.illustration(seed: seed), tier: tier, at: loggedAt),
                                    "\(buddy.name)/\(window.prayer): same post as the simulator")
                     let tag: PlaceTag? = BuddySimulator.placeTag(seed: seed)
-                    XCTAssertEqual(after.placeLabel, tag.map { "\($0.emoji) \($0.displayName)" },
-                                   "\(buddy.name)/\(window.prayer): same place pill")
+                    // 2026-11-28: demo masjids carry a name, like saved ones.
+                    XCTAssertEqual(after.placeLabel, tag.map {
+                        $0 == .masjid ? "\($0.emoji) \(BuddySimulator.demoMasjidName(seed: seed))"
+                                      : "\($0.emoji) \($0.displayName)"
+                    }, "\(buddy.name)/\(window.prayer): same place pill")
 
                 case .qada(let at):
                     qadaCount += 1

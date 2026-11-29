@@ -71,7 +71,7 @@ struct NudgeControlProvider: ControlValueProvider {
         }
         guard !outstanding.isEmpty else {
             // `waiting` is the nudge list, so an empty one is either "nobody is
-            // late yet" (the window has not been open thirty minutes) or
+            // late yet" (the window has not opened) or
             // "everybody has been nudged". Both are honest as the same word,
             // and neither is a reason to send anything.
             return NudgeControlValue(canNudge: false,

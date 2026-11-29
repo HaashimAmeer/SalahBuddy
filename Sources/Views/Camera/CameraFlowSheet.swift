@@ -27,6 +27,9 @@ struct CameraFlowSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var captured: UIImage?
+    /// When the in-app camera took it (nil for a library photo). The post is
+    /// judged at this moment, not at the Post tap (2026-11-28).
+    @State private var capturedAt: Date?
     /// Set ONLY when the window lapsed under this flow and the log landed as a
     /// make-up. On the success path it stays nil and nothing here changes.
     @State private var lapse: GameEngine.LapseSummary?
@@ -44,14 +47,15 @@ struct CameraFlowSheet: View {
                                 combinedLead: target.combinedLead,
                                 image: image,
                                 windowEnd: target.windowEnd,
-                                onPost: { jamaat, place, placeName, caption in
-                                    post(image, jamaat: jamaat, place: place,
-                                         placeName: placeName, caption: caption)
+                                capturedAt: capturedAt,
+                                onPost: { jamaat, answered, place, placeName, caption in
+                                    post(image, jamaat: jamaat, jamaatAnswered: answered,
+                                         place: place, placeName: placeName, caption: caption)
                                 },
-                                onRetake: { captured = nil },
+                                onRetake: { captured = nil; capturedAt = nil },
                                 onCancel: { dismiss() })
             } else {
-                CameraCaptureView(onCapture: { captured = $0 },
+                CameraCaptureView(onCapture: { image, at in capturedAt = at; captured = image },
                                   onCancel: { dismiss() })
             }
         }
@@ -90,8 +94,8 @@ struct CameraFlowSheet: View {
     /// logged), the JPEG deleted as an orphan, `added` empty, and the `guard`
     /// below dismissing the very explanation the first tap had just earned.
     /// Harmless before this screen existed; the whole point of it now.
-    private func post(_ image: UIImage, jamaat: Bool, place: PlaceTag?, placeName: String?,
-                      caption: String?) {
+    private func post(_ image: UIImage, jamaat: Bool, jamaatAnswered: Bool,
+                      place: PlaceTag?, placeName: String?, caption: String?) {
         guard !hasPosted else { return }
         hasPosted = true
         // Photo-save failure (disk) must never lose the prayer: an empty
@@ -102,10 +106,12 @@ struct CameraFlowSheet: View {
         withAnimation(Theme.spring) {
             if let lead = target.combinedLead {
                 state.logCombined(lead: lead, photoFilename: filename, jamaat: jamaat,
-                                  placeTag: place, placeName: placeName, caption: caption)
+                                  placeTag: place, placeName: placeName, caption: caption,
+                                  capturedAt: capturedAt, jamaatUnanswered: !jamaatAnswered)
             } else {
                 state.log(target.prayer, photoFilename: filename, jamaat: jamaat,
-                          placeTag: place, placeName: placeName, caption: caption)
+                          placeTag: place, placeName: placeName, caption: caption,
+                          capturedAt: capturedAt, jamaatUnanswered: !jamaatAnswered)
             }
         }
         PhotoStore.deleteIfOrphaned(filename, in: state.logs)
@@ -133,14 +139,21 @@ struct PostConfirmView: View {
     let image: UIImage
     /// v4.1: when this screen's window closes — see `WindowClosingNotice`.
     let windowEnd: Date
-    /// (jamaat, place tag, on-the-go place name, caption)
-    let onPost: (Bool, PlaceTag?, String?, String?) -> Void
+    /// 2026-11-28: when the in-app camera took the photo. Set → the XP is
+    /// locked to that moment, so the deadline notice has nothing to warn
+    /// about and the form can wait until after prayer.
+    var capturedAt: Date? = nil
+    /// (jamaat, jamaat answered?, place tag, on-the-go place name, caption)
+    let onPost: (Bool, Bool, PlaceTag?, String?, String?) -> Void
     let onRetake: () -> Void
     let onCancel: () -> Void
 
     @EnvironmentObject private var state: AppState
 
     @State private var jamaat = false
+    /// Touched the jamaat card at all. Untouched means "not answered yet",
+    /// and Today asks after prayer instead (2026-11-28).
+    @State private var jamaatAnswered = false
     @State private var place: PlaceTag?
     @State private var autoSuggested = false
     @State private var addingPlace = false
@@ -162,7 +175,7 @@ struct PostConfirmView: View {
         // A named saved place the person picked wins ("Masjid Al-Noor").
         if place != nil, let chosenPlaceName, !chosenPlaceName.isEmpty { return chosenPlaceName }
         guard place == .onTheGo else { return nil }
-        return state.location.placeName
+        return state.location.neighborhoodName ?? state.location.placeName
     }
 
     var body: some View {
@@ -180,14 +193,11 @@ struct PostConfirmView: View {
 
                 // v4.1: sits directly under the XP line because it is that line
                 // that expires. Renders nothing at all until the window is
-                // nearly out, so an ordinary post never sees it.
-                WindowClosingNotice(prayer: prayer, combinedLead: combinedLead,
-                                    windowEnd: windowEnd)
-
-                // v3.9: no circle yet → nowhere to post it "to".
-                PostCTA(prayer: prayer, combinedLead: combinedLead, solo: state.isSoloMode) {
-                    captionFocused = false
-                    onPost(jamaat, place, resolvedPlaceName, caption)
+                // nearly out, so an ordinary post never sees it. A camera
+                // photo's XP is locked (2026-11-28), so it has nothing to say.
+                if capturedAt == nil {
+                    WindowClosingNotice(prayer: prayer, combinedLead: combinedLead,
+                                        windowEnd: windowEnd)
                 }
 
                 Button(action: onRetake) {
@@ -201,6 +211,28 @@ struct PostConfirmView: View {
             .padding(.horizontal, 20)
             .padding(.top, 18)
             .padding(.bottom, 30)
+        }
+        // 2026-11-28: Post is pinned to the bottom, never behind a scroll —
+        // snap, Post, pray. Everything above it is optional.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 6) {
+                // v3.9: no circle yet → nowhere to post it "to".
+                PostCTA(prayer: prayer, combinedLead: combinedLead, solo: state.isSoloMode,
+                        capturedAt: capturedAt) {
+                    captionFocused = false
+                    onPost(jamaat, jamaatAnswered, place, resolvedPlaceName, caption)
+                }
+                if let capturedAt {
+                    Text("🔒 XP locked at \(capturedAt.formatted(date: .omitted, time: .shortened)) · details can wait until after prayer")
+                        .font(Theme.sans(11.5, .semibold))
+                        .foregroundStyle(Theme.inkMuted)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
+            .background(Theme.bg.ignoresSafeArea())
         }
         .onAppear {
             // Near a remembered place? Pre-select its tag — one less tap.
@@ -241,7 +273,8 @@ struct PostConfirmView: View {
             // 2026-11-27: the XP rides on the photo, the way the posted card
             // shows it, so the preview reads like what the circle will see.
             .overlay(alignment: .bottomLeading) {
-                PotentialXPLine(prayer: prayer, combinedLead: combinedLead, jamaat: jamaat)
+                PotentialXPLine(prayer: prayer, combinedLead: combinedLead, jamaat: jamaat,
+                                capturedAt: capturedAt)
                     .padding(12)
             }
             .shadow(color: .black.opacity(0.05), radius: 10, x: 0, y: 2)
@@ -257,18 +290,21 @@ struct PostConfirmView: View {
     private var jamaatToggle: some View {
         Button {
             jamaat.toggle()
+            jamaatAnswered = true
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         } label: {
             HStack(spacing: 12) {
                 Text("🕌")
                     .font(.system(size: 26))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(isJumma ? "Prayed Jumma" : "Prayed in jamaat")
+                    // Present-tense-neutral (2026-11-28): this screen is as
+                    // often seen on the way IN to prayer as after it.
+                    Text(isJumma ? "Jumma" : "In jamaat")
                         .font(Theme.sans(16, .bold))
                         .foregroundStyle(Theme.inkDeep)
                     Text(isJumma
                          ? "It's Friday! Jumma lifts this prayer to 30 XP"
-                         : "Prayed in a group? Lifts this prayer to 30 XP")
+                         : "With a group? Lifts this prayer to 30 XP. You can answer after prayer too")
                         .font(Theme.sans(12, .semibold))
                         .foregroundStyle(Theme.inkMuted)
                 }
@@ -332,6 +368,9 @@ struct PostConfirmView: View {
                 withAnimation(Theme.spring) { addedPlaceName = nil }
             }
             }
+            if place == .home, state.settings.shareHomeArea == nil, !addingPlace {
+                HomeAreaPrompt()
+            }
             // "Near your home" is the tile's own Nearby badge (2026-11-27).
             if !autoSuggested, !addingPlace, let place, place != .onTheGo, state.location.deviceCoordinate != nil,
                       !state.savedPlaceTags.contains(place) {
@@ -341,7 +380,7 @@ struct PostConfirmView: View {
                     .transition(.opacity)
             }
             if place == .onTheGo {
-                Text(state.location.placeName.map { "📍 \($0)" } ?? "📍 Using your current spot")
+                Text((state.location.neighborhoodName ?? state.location.placeName).map { "📍 \($0)" } ?? "📍 Using your current spot")
                     .font(Theme.sans(12, .semibold))
                     .foregroundStyle(Theme.qadaBlue)
                     .transition(.opacity)
@@ -444,12 +483,14 @@ private struct PotentialXPLine: View {
     let prayer: Prayer
     let combinedLead: Prayer?
     let jamaat: Bool
+    var capturedAt: Date? = nil
 
     @EnvironmentObject private var state: AppState
     @Environment(\.appNow) private var now
 
     var body: some View {
-        if let outlook = state.postOutlook(prayer: prayer, combinedLead: combinedLead, at: now),
+        if let outlook = state.postOutlook(prayer: prayer, combinedLead: combinedLead,
+                                           at: AppState.lockedTime(capturedAt, now: now)),
            outlook.tier.isInWindow {
             HStack(spacing: 6) {
                 Text("+\(outlook.xp(jamaat: jamaat)) XP")
@@ -483,6 +524,7 @@ private struct PostCTA: View {
     let prayer: Prayer
     let combinedLead: Prayer?
     let solo: Bool
+    var capturedAt: Date? = nil
     let onPost: () -> Void
 
     @EnvironmentObject private var state: AppState
@@ -492,7 +534,7 @@ private struct PostCTA: View {
         ChunkyButton(title: solo ? "Post your prayer 🎉" : "Post to your circle 🎉",
                      color: Theme.green,
                      isEnabled: state.postOutlook(prayer: prayer, combinedLead: combinedLead,
-                                                  at: now) != nil,
+                                                  at: AppState.lockedTime(capturedAt, now: now)) != nil,
                      action: onPost)
     }
 }

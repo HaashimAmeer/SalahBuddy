@@ -141,6 +141,8 @@ final class LiveActivityController {
                 await self.update(to: state)
             case .end:
                 await self.end()
+            case .finish(let state):
+                await self.finish(with: state)
             case .restart(let attributes, let state):
                 // Immediately, not with the window-closed grace: the old
                 // activity is being REPLACED, and the grace left it on the Lock
@@ -171,7 +173,7 @@ final class LiveActivityController {
     private func start(attributes: PrayerWindowAttributes,
                        state: PrayerWindowAttributes.ContentState) async {
         guard isAvailable, activity == nil else { return }
-        let content = ActivityContent(state: state, staleDate: attributes.endsAtDate)
+        let content = ActivityContent(state: state, staleDate: Self.staleDate(attributes, state))
         do {
             // `.token` is what asks ActivityKit for a per-activity push token —
             // without it the server has no address for this activity and §6's
@@ -182,6 +184,9 @@ final class LiveActivityController {
                                                pushType: .token)
             activity = started
             observeUpdateToken(of: started)
+            // Started here, so the server's every-minute job must not push a
+            // second one for the same window.
+            UpcomingWindows.markStarted(dayKey: attributes.dayKey, prayer: attributes.prayerRaw)
         } catch {
             // Throws for reasons that are all ordinary: the person turned Live
             // Activities off between the check above and here, the app is in a
@@ -194,7 +199,33 @@ final class LiveActivityController {
     private func update(to state: PrayerWindowAttributes.ContentState) async {
         guard let activity else { return }
         await activity.update(
-            ActivityContent(state: state, staleDate: activity.attributes.endsAtDate))
+            ActivityContent(state: state, staleDate: Self.staleDate(activity.attributes, state)))
+    }
+
+    /// The card names the current XP tier, so it goes stale when that drops.
+    private static func staleDate(_ a: PrayerWindowAttributes,
+                                  _ s: PrayerWindowAttributes.ContentState) -> Date {
+        LiveActivityPlanner.nextBoundary(after: Date(timeIntervalSince1970: s.updatedAt),
+                                         opensAt: Date(timeIntervalSince1970: a.opensAt),
+                                         endsAt: a.endsAtDate)
+    }
+
+    /// You posted: gone at once (2026-11-28) — the app is where the moment is
+    /// celebrated; the Lock Screen has nothing left to ask.
+    ///
+    /// (Dismissal dates elsewhere are the SYSTEM's, so they use the real
+    /// clock — never `AppClock`, whose developer offset would park a card.)
+    private func finish(with state: PrayerWindowAttributes.ContentState) async {
+        updateTokenTask?.cancel()
+        updateTokenTask = nil
+        guard let activity else { return }
+        self.activity = nil
+        await activity.end(ActivityContent(state: state, staleDate: nil),
+                           dismissalPolicy: .immediate)
+        if let token: String = lastRegisteredUpdateToken {
+            lastRegisteredUpdateToken = nil
+            await registrar.forgetLiveActivityToken(token)
+        }
     }
 
     private func end(immediately: Bool = false) async {
@@ -208,7 +239,7 @@ final class LiveActivityController {
         // server so a locally-ended and a push-ended activity behave the same.
         await activity.end(nil, dismissalPolicy: immediately
             ? .immediate
-            : .after(AppClock.now.addingTimeInterval(LiveActivityController.dismissalDelay)))
+            : .after(Date().addingTimeInterval(LiveActivityController.dismissalDelay)))
         // The row is dead the moment the activity is. Not owed and not retried
         // — the sweep collects a missed one within twelve hours.
         if let token: String = lastRegisteredUpdateToken {

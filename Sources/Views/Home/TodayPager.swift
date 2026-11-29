@@ -204,19 +204,23 @@ struct TodayPageView: View {
         if state.isTraveling {
             HStack(spacing: 10) {
                 Text("🧳").font(.system(size: 20))
-                Text("Traveling — pray Dhuhr + Asr and Maghrib + Isha together, and log once.")
+                // 2026-11-28: back near a saved Home, or in the zone you left —
+                // say so, and make switching off the obvious button.
+                let home = state.looksHomeWhileTraveling()
+                Text(home ? "Looks like you're home 🏠 — stop combining prayers?"
+                          : "Traveling — pray Dhuhr + Asr and Maghrib + Isha together, and log once.")
                     .font(Theme.sans(13, .bold))
                     .foregroundStyle(Theme.inkDeep)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
-                Button("I'm home") {
+                Button(home ? "Turn off" : "I'm home") {
                     withAnimation(Theme.spring) { state.setTraveling(false) }
                 }
                 .font(Theme.sans(12, .heavy))
-                .foregroundStyle(Theme.inkMuted)
+                .foregroundStyle(home ? .white : Theme.inkMuted)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.bg))
+                .background(RoundedRectangle(cornerRadius: 10).fill(home ? Theme.green : Theme.bg))
                 .buttonStyle(.pressable)
             }
             .padding(.horizontal, 12)
@@ -582,42 +586,140 @@ struct PrayerCard: View {
                         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 }
                 .aspectRatio(4 / 3, contentMode: .fit)
+                // 2026-11-28: the caption sits ON the photo, exactly as the
+                // circle sees it in the feed's story card — not as a loose
+                // line under the footer.
+                // 2026-11-28: the caption sits ON the photo, as the circle
+                // sees it in the feed's story card, with the time opposite it
+                // — bottom-right, where a camera stamps it. No caption: the
+                // time keeps a small dark pill so it reads on any photo.
+                .overlay(alignment: .bottom) {
+                    let time = HomeTimeFormat.clock(log.loggedAt)
+                    if let caption = log.caption, !caption.isEmpty {
+                        HStack(alignment: .lastTextBaseline, spacing: 12) {
+                            Text(caption)
+                                .font(Theme.sans(16, .semibold))
+                                .lineLimit(4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(time)
+                                .font(Theme.sans(12.5, .bold))
+                                .opacity(0.85)
+                                .fixedSize()
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 48)
+                        .padding(.bottom, 14)
+                        .background(LinearGradient(colors: [.black.opacity(0), .black.opacity(0.55)],
+                                                   startPoint: .top, endPoint: .bottom))
+                        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 20,
+                                                          bottomTrailingRadius: 20,
+                                                          style: .continuous))
+                        .allowsHitTesting(false)
+                    } else {
+                        // 2026-11-28: "Add caption" sits on the photo, opposite
+                        // the time, in the same dashed pill as "Add place".
+                        HStack {
+                            if canUndo {
+                                Button {
+                                    modalHost.present { EditPostCard(log: log, captionOnly: true) }
+                                } label: {
+                                    Label("Add caption", systemImage: "plus")
+                                        .font(Theme.sans(12.5, .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Capsule().fill(.black.opacity(0.22)))
+                                        .overlay(Capsule().strokeBorder(.white.opacity(0.6),
+                                                                        style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                                }
+                                .buttonStyle(.pressable)
+                                .highPriorityGesture(TapGesture().onEnded {
+                                    modalHost.present { EditPostCard(log: log, captionOnly: true) }
+                                })
+                                .accessibilityLabel("Add a caption to your \(page.title) post")
+                            }
+                            Spacer(minLength: 8)
+                            // Plain text, like the captioned card: a pill
+                            // beside the "Add caption" pill read as a second
+                            // button. The shadow keeps it legible on a bright photo.
+                            Text(time)
+                                .font(Theme.sans(13, .bold))
+                                .foregroundStyle(.white)
+                                .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                                .padding(.trailing, 4)
+                                .allowsHitTesting(false)
+                        }
+                        .padding(12)
+                    }
+                }
                 .contentShape(Rectangle())
                 .onTapGesture { onEnlarge(mine) }
-
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(page.prayer.emoji) \(page.title)")
-                            .font(Theme.sans(19, .heavy))
-                            .foregroundStyle(Theme.inkDeep)
-                        HStack(spacing: 8) {
-                            Text("Posted \(HomeTimeFormat.clock(log.loggedAt))")
-                                .font(Theme.sans(12.5, .semibold))
-                                .foregroundStyle(Theme.inkMuted)
-                            if let tag = log.placeTag {
-                                Text("\(tag.emoji) \(log.placeName ?? tag.displayName)")
-                                    .font(Theme.sans(11.5, .bold))
-                                    .foregroundStyle(Theme.inkDeep)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(Theme.bg))
-                            }
+                .overlay(alignment: .topLeading) {
+                    if log.placeTag == nil, canUndo {
+                        // No place yet: a quiet prompt where the pill would be.
+                        Button {
+                            modalHost.present { EditPostCard(log: log, placeOnly: true) }
+                        } label: {
+                            Label("Add place", systemImage: "plus")
+                                .font(Theme.sans(12.5, .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(.black.opacity(0.22)))
+                                .overlay(Capsule().strokeBorder(.white.opacity(0.6),
+                                                                style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
                         }
-                        .lineLimit(1)
+                        .buttonStyle(.pressable)
+                        .highPriorityGesture(TapGesture().onEnded {
+                            modalHost.present { EditPostCard(log: log, placeOnly: true) }
+                        })
+                        .padding(12)
+                    } else if let tag = log.placeTag {
+                        // Your own card names the saved place itself ("Al-Noor"),
+                        // Home and Work included — they only ever show to you.
+                        // Your own post shows YOUR exact spot; the note says
+                        // what friends get instead.
+                        TappablePlacePill(label: "\(tag.emoji) \(log.placeName ?? tag.displayName)",
+                                          latitude: log.latitude, longitude: log.longitude,
+                                          precise: true,
+                                          note: Self.friendsSee(log, homeArea: state.homeArea))
+                            .padding(12)
                     }
+                }
+
+                // 2026-11-28: name and time on the left; the badges —
+                // jamaat, XP — one row on the right, same height, same line.
+                HStack(alignment: .center, spacing: 8) {
+                    // Time and place both live on the photo now (2026-11-28).
+                    Text("\(page.prayer.emoji) \(page.title)")
+                        .font(Theme.sans(19, .heavy))
+                        .foregroundStyle(Theme.inkDeep)
+                        .lineLimit(1)
+                    .layoutPriority(1)
                     Spacer(minLength: 6)
+                    if log.jamaat {
+                        Text("🕌 Jamaat")
+                            .font(Theme.sans(13, .heavy))
+                            .foregroundStyle(Theme.inkDeep)
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                            .background(Capsule().fill(Theme.greenSoft))
+                            .fixedSize()
+                    }
                     Text("+\(log.xp) XP")
                         .font(Theme.sans(14, .heavy))
                         .foregroundStyle(Theme.color(for: .inWindow(log.tier)))
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
+                        .frame(height: 30)
                         .background(Capsule().fill(Theme.color(for: .inWindow(log.tier)).opacity(0.14)))
+                        .fixedSize()
                     if canUndo {
                         Menu {
                             Button {
                                 modalHost.present { EditPostCard(log: log) }
                             } label: {
-                                Label("Edit caption or place", systemImage: "pencil")
+                                Label("Edit post", systemImage: "pencil")
                             }
                             Button(role: .destructive) { undo() } label: {
                                 Label("Undo post", systemImage: "arrow.uturn.backward")
@@ -632,13 +734,15 @@ struct PrayerCard: View {
                         .accessibilityLabel("More")
                     }
                 }
-                if let caption = log.caption, !caption.isEmpty {
-                    Text(caption)
-                        .font(Theme.sans(14, .semibold))
-                        .foregroundStyle(Theme.inkDeep)
-                        .fixedSize(horizontal: false, vertical: true)
+                // 2026-11-28, "post now, details later": the one question
+                // worth asking (it can change XP). The caption prompt lives on
+                // the photo. Neither ever becomes a push.
+                if canUndo, log.jamaatUnanswered == true, state.jamaatEditable(log, now: now) {
+                    JamaatQuestion(log: log)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
+            .animation(Theme.spring, value: log.jamaatUnanswered)
             .padding(12)
             .padding(.bottom, 2)
             .cardStyle()
@@ -646,7 +750,7 @@ struct PrayerCard: View {
                 if canUndo {
                     Button {
                         modalHost.present { EditPostCard(log: log) }
-                    } label: { Label("Edit caption or place", systemImage: "pencil") }
+                    } label: { Label("Edit post", systemImage: "pencil") }
                     Button(role: .destructive) { undo() } label: {
                         Label("Undo post", systemImage: "arrow.uturn.backward")
                     }
@@ -708,13 +812,23 @@ struct PrayerCard: View {
         }
     }
 
+    /// "Friends see: 🕌 MAPS Redmond, exact" — under your own spot's map.
+    static func friendsSee(_ log: PrayerLog, homeArea: HomeArea?) -> String {
+        let shared = RemotePost.sharedPlace(of: log, homeArea: homeArea)
+        guard shared.label != nil else { return "Friends don't see where this was." }
+        if shared.latitude == nil { return "Friends see the name only, not where." }
+        return shared.precise ? "Friends see this exact spot."
+                              : "Friends see a ~1 km square around here, not this spot."
+    }
+
     private func undoMadeUp(_ log: PrayerLog) {
-        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
         withAnimation(Theme.spring) { state.undoLog(id: log.id) }
     }
 
     private func undo() {
-        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        // Taking XP back feels different from earning it.
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
         withAnimation(Theme.spring) {
             state.undoLog(page.prayer)
             if let partner = page.combinedWith { state.undoLog(partner) }
@@ -833,6 +947,9 @@ struct PrayerCard: View {
             }
             .buttonStyle(.pressable)
             .accessibilityLabel("What the XP bar means")
+            // One soft tick as the XP on offer drops a stage, while you're
+            // looking at it.
+            .sensoryFeedback(.impact(weight: .light, intensity: 0.6), trigger: tier)
         }
     }
 
@@ -1177,12 +1294,7 @@ struct FeedCard: View {
                             .foregroundStyle(Theme.inkDeep)
                         // Time and place here, small — not painted across the
                         // photo in 50pt type (2026-11-26).
-                        HStack(spacing: 6) {
-                            Text(HomeTimeFormat.clock(at))
-                            if let place = entry.placeLabel {
-                                Text(place)
-                            }
-                        }
+                        Text(HomeTimeFormat.clock(at))
                         .font(Theme.sans(12.5, .semibold))
                         .foregroundStyle(Theme.inkMuted)
                         .lineLimit(1)
@@ -1203,6 +1315,13 @@ struct FeedCard: View {
                 .aspectRatio(1, contentMode: .fit)
                 .contentShape(Rectangle())
                 .onTapGesture { onEnlarge(entry) }
+                .overlay(alignment: .topLeading) {
+                    if let place = entry.placeLabel {
+                        TappablePlacePill(label: place, latitude: entry.latitude,
+                                          longitude: entry.longitude, precise: entry.placePrecise)
+                            .padding(10)
+                    }
+                }
                 if let caption = entry.caption, !caption.isEmpty {
                     Text(caption)
                         .font(Theme.sans(14.5, .semibold))
@@ -1325,6 +1444,14 @@ struct PrayedCarousel: View {
                                     guard many else { return }
                                     step(loc.x < geo.size.width / 2 ? -1 : 1)
                                 }
+                                .overlay(alignment: .topLeading) {
+                                    if let place = entries[i].placeLabel {
+                                        TappablePlacePill(label: place, latitude: entries[i].latitude,
+                                                          longitude: entries[i].longitude,
+                                                          precise: entries[i].placePrecise)
+                                            .padding(12)
+                                    }
+                                }
                                 .id(i)
                         }
                     }
@@ -1393,7 +1520,6 @@ struct PrayedCarousel: View {
                     if case .posted(_, _, let at) = entry.state {
                         Text(HomeTimeFormat.clock(at))
                     }
-                    if let place = entry.placeLabel { Text(place) }
                 }
                 .font(Theme.sans(12.5, .semibold))
                 .foregroundStyle(Theme.inkMuted)
@@ -1567,6 +1693,78 @@ struct UrgentGlow: View {
 }
 
 
+
+/// Where a photo was taken, as a small pill in its top-left corner
+/// (2026-11-28) — the same on your own card and in friends' feed cards.
+struct PlacePill: View {
+    let label: String
+    /// A small chevron says "tap to see it on a map".
+    var showsChevron = false
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label).lineLimit(1)
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .heavy))
+                    .opacity(0.8)
+            }
+        }
+        .font(Theme.sans(12.5, .bold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(.black.opacity(0.35)))
+    }
+}
+
+/// "Prayed in jamaat?" under your own quick post (2026-11-28) — asked once,
+/// answerable until the window closes. It says what a Yes is worth when it
+/// is worth something (jamaat is a floor, so an on-time post gains nothing).
+struct JamaatQuestion: View {
+    let log: PrayerLog
+    @EnvironmentObject private var state: AppState
+
+    private var isJumma: Bool { GameEngine.isJumma(prayer: log.prayer, date: log.loggedAt) }
+    private var lift: Int { GameEngine.prayerXP(tier: log.tier, jamaat: true) - log.xp }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("🕌").font(.system(size: 20))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(isJumma ? "Prayed Jumma?" : "Prayed in jamaat?")
+                    .font(Theme.sans(14.5, .bold))
+                    .foregroundStyle(Theme.inkDeep)
+                if lift > 0 {
+                    Text("Yes lifts this to +\(log.xp + lift) XP")
+                        .font(Theme.sans(11.5, .semibold))
+                        .foregroundStyle(Theme.green)
+                }
+            }
+            Spacer(minLength: 6)
+            answer("No", filled: false) { state.setJamaat(id: log.id, false) }
+            answer("Yes", filled: true) { state.setJamaat(id: log.id, true) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Theme.bg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func answer(_ title: String, filled: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: filled ? .medium : .light).impactOccurred()
+            withAnimation(Theme.spring) { action() }
+        } label: {
+            Text(title)
+                .font(Theme.sans(13.5, .bold))
+                .foregroundStyle(filled ? .white : Theme.green)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(filled ? Theme.green : .clear))
+                .overlay(Capsule().strokeBorder(Theme.green.opacity(filled ? 0 : 0.5), lineWidth: 1.5))
+        }
+        .buttonStyle(.pressable)
+    }
+}
 
 /// Everyone still to pray this prayer, one row each: who, how long it's been,
 /// and a small Nudge on the right that becomes a quiet "Sent" once used.

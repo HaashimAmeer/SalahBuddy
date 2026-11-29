@@ -362,7 +362,7 @@ private struct EmptyPostsNote: View {
 /// - **Nobody to nudge** → `WaitingLine`, exactly as P2 shipped it.
 ///
 /// `waiting` is spent VERBATIM. It is already the nudge list rather than
-/// "everybody who has not posted" — the window must be open, thirty minutes in,
+/// "everybody who has not posted" — the window must be open (`nudgeGrace` in),
 /// and never the carry-over isha (`WidgetSnapshotBuilder.nudgesAllowed`) — so
 /// there is no gate on this side, and there must not be: two surfaces deciding
 /// who is late is two surfaces that can disagree.

@@ -70,6 +70,11 @@ protocol CircleDataSource {
     /// Circle map. Only ever a masjid or an on-the-go spot.
     func spot(forMember id: String, prayer: Prayer, dayKey: String,
               window: PrayerWindow?, asOf now: Date) -> (latitude: Double, longitude: Double)?
+
+    /// 2026-11-28: is that spot an EXACT pin (a masjid or named saved spot the
+    /// poster chose to share)? Otherwise it is a ~1 km square at most.
+    func spotIsPrecise(forMember id: String, prayer: Prayer, dayKey: String,
+                       window: PrayerWindow?, asOf now: Date) -> Bool
 }
 
 extension CircleDataSource {
@@ -91,6 +96,11 @@ extension CircleDataSource {
     func spot(forMember id: String, prayer: Prayer, dayKey: String,
               window: PrayerWindow?, asOf now: Date) -> (latitude: Double, longitude: Double)? {
         nil
+    }
+
+    func spotIsPrecise(forMember id: String, prayer: Prayer, dayKey: String,
+                       window: PrayerWindow?, asOf now: Date) -> Bool {
+        false
     }
 }
 

@@ -69,23 +69,29 @@ begin
     format('{"sub":"%s","role":"authenticated"}', v_user), true);
   select id, code into v_circle, v_code from public.create_circle('Maps', '🗺️');
 
-  -- A precise spot is stored ROUNDED, whatever the client sent.
+  -- An unflagged exact spot is REFUSED (20261128000100 — it used to be
+  -- rounded silently; place_precise is now the only way to send one).
+  begin
+    insert into public.posts (id, user_id, circle_id, day_key, prayer, tier, logged_at,
+                              place_label, place_kind, place_lat, place_lng)
+    values (gen_random_uuid(), v_user, v_circle, '2026-11-27', 'fajr', 'onTime', now(),
+            '🕌 Masjid', 'masjid', 47.613456, -122.331789);
+    raise exception 'an unflagged exact pin was accepted';
+  exception when check_violation then null;
+  end;
   insert into public.posts (id, user_id, circle_id, day_key, prayer, tier, logged_at,
                             place_label, place_kind, place_lat, place_lng)
   values (v_spot, v_user, v_circle, '2026-11-27', 'dhuhr', 'onTime', now(),
-          '🕌 Masjid', 'masjid', 47.613456, -122.331789);
-  if (select place_lat from public.posts where id = v_spot) <> 47.61
-     or (select place_lng from public.posts where id = v_spot) <> -122.33 then
-    raise exception 'coordinates were not rounded to 2 decimals';
-  end if;
+          '🕌 Masjid', 'masjid', 47.61, -122.33);
 
-  -- Home and Work never carry a location.
+  -- Work never carries a location. (Home may carry a rounded AREA since
+  -- 20261128000100 — 37_exact_public_places.sql covers it.)
   begin
     insert into public.posts (id, user_id, circle_id, day_key, prayer, tier, logged_at,
                               place_kind, place_lat, place_lng)
     values (gen_random_uuid(), v_user, v_circle, '2026-11-27', 'asr', 'onTime', now(),
-            'home', 47.61, -122.33);
-    raise exception 'a Home post carried a location';
+            'work', 47.61, -122.33);
+    raise exception 'a Work post carried a location';
   exception when check_violation then null;
   end;
   begin

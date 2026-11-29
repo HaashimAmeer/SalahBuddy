@@ -5,6 +5,35 @@ extension PlacePin {
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
+
+    /// A home area's grid square: the 0.01° cell the rounded point stands for.
+    var square: [CLLocationCoordinate2D] {
+        let h = 0.005
+        return [CLLocationCoordinate2D(latitude: latitude - h, longitude: longitude - h),
+                CLLocationCoordinate2D(latitude: latitude - h, longitude: longitude + h),
+                CLLocationCoordinate2D(latitude: latitude + h, longitude: longitude + h),
+                CLLocationCoordinate2D(latitude: latitude + h, longitude: longitude - h)]
+    }
+}
+
+/// One place on a map: a pin, or — for a home area — a soft square with the
+/// emoji in its middle, so nothing points at a house.
+@MapContentBuilder
+func placeMarks(_ pin: PlacePin) -> some MapContent {
+    if pin.isArea {
+        MapPolygon(coordinates: pin.square)
+            .foregroundStyle(Theme.green.opacity(0.16))
+            .stroke(Theme.green.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+        Annotation(pin.label, coordinate: pin.coordinate, anchor: .center) {
+            PinBubble(pin: pin)
+        }
+        .tag(pin.id)
+    } else {
+        Annotation(pin.label, coordinate: pin.coordinate, anchor: .bottom) {
+            PinBubble(pin: pin)
+        }
+        .tag(pin.id)
+    }
 }
 
 /// `.automatic` frames the pins tightly, so a single pin landed at street
@@ -30,11 +59,7 @@ struct PlacesMapView: View {
 
     var body: some View {
         Map(initialPosition: placesCamera(pins), interactionModes: []) {
-            ForEach(pins) { pin in
-                Annotation(pin.label, coordinate: pin.coordinate, anchor: .bottom) {
-                    PinBubble(pin: pin)
-                }
-            }
+            ForEach(pins) { pin in placeMarks(pin) }
         }
         .mapStyle(.standard(pointsOfInterest: .excludingAll))
         .frame(height: height)
@@ -61,7 +86,7 @@ struct PlacesMapView: View {
 }
 
 /// The emoji in a white circle, a little larger the more you've prayed there.
-private struct PinBubble: View {
+struct PinBubble: View {
     let pin: PlacePin
 
     var body: some View {
@@ -96,12 +121,7 @@ private struct FullScreenPlacesMap: View {
     var body: some View {
         ZStack(alignment: .top) {
             Map(initialPosition: placesCamera(pins), selection: $selected) {
-                ForEach(pins) { pin in
-                    Annotation(pin.label, coordinate: pin.coordinate, anchor: .bottom) {
-                        PinBubble(pin: pin)
-                    }
-                    .tag(pin.id)
-                }
+                ForEach(pins) { pin in placeMarks(pin) }
             }
             .mapStyle(.standard(pointsOfInterest: .excludingAll))
             .ignoresSafeArea()

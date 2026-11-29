@@ -19,6 +19,9 @@ struct PlacePin: Identifiable, Equatable {
     let count: Int
     /// For the circle map: who prayed there ("You", "Mina"). Empty on your own.
     var people: [String] = []
+    /// 2026-11-28: a home AREA — drawn as its ~1 km grid square, never a pin,
+    /// because a pin says "here" and an area only says "around here".
+    var isArea: Bool = false
 }
 
 enum PlacesMap {
@@ -30,6 +33,8 @@ enum PlacesMap {
         /// ~1 km; only masjid / on-the-go posts carry one (2026-11-27).
         var latitude: Double? = nil
         var longitude: Double? = nil
+        /// 2026-11-28: an exact pin (saved masjid / named spot), else a square.
+        var precise: Bool = false
     }
 
     struct Spot: Equatable, Identifiable {
@@ -54,9 +59,15 @@ enum PlacesMap {
         let spots: Int
     }
 
+    /// The SPOTS a person explores — masjids, on-the-go and named saved
+    /// spots. A home area is on the map but is not a spot: nobody "explores"
+    /// their own house.
     static func isShareable(_ label: String) -> Bool {
         label.hasPrefix(PlaceTag.onTheGo.emoji) || label.hasPrefix(PlaceTag.masjid.emoji)
+            || label.hasPrefix(PlaceTag.savedSpotEmoji)
     }
+
+    static func isHomeArea(_ label: String) -> Bool { label.hasPrefix(PlaceTag.home.emoji) }
 
     /// Distinct shareable spots, most visited first.
     static func spots(from visits: [Visit]) -> [Spot] {
@@ -101,21 +112,24 @@ enum PlacesMap {
     /// Work label never becomes a pin, whatever it carries.
     static func circlePins(from visits: [Visit]) -> [PlacePin] {
         struct Acc { var emoji: String; var label: String; var lat: Double; var lng: Double
-                     var count: Int; var people: [String] }
+                     var count: Int; var people: [String]; var isArea = true }
         var byKey: [String: Acc] = [:]
-        for v in visits where isShareable(v.label) {
+        // Home areas come through only as the rounded square the server
+        // allows, and only for people who chose to share one.
+        for v in visits where isShareable(v.label) || isHomeArea(v.label) {
             guard let lat = v.latitude, let lng = v.longitude else { continue }
             let key = "\(v.label)|\(lat)|\(lng)"
             var acc = byKey[key] ?? Acc(emoji: String(v.label.prefix(1)),
                                         label: String(v.label.dropFirst(2)),
-                                        lat: lat, lng: lng, count: 0, people: [])
+                                        lat: lat, lng: lng, count: 0, people: [],
+                                        isArea: !v.precise || isHomeArea(v.label))
             acc.count += 1
             if !acc.people.contains(v.memberName) { acc.people.append(v.memberName) }
             byKey[key] = acc
         }
         return byKey.map { key, a in
             PlacePin(id: key, emoji: a.emoji, label: a.label, latitude: a.lat,
-                     longitude: a.lng, count: a.count, people: a.people)
+                     longitude: a.lng, count: a.count, people: a.people, isArea: a.isArea)
         }
         .sorted { $0.count != $1.count ? $0.count > $1.count : $0.label < $1.label }
     }

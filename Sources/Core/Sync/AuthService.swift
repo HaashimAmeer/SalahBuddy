@@ -310,6 +310,7 @@ final class AuthService: ObservableObject {
         // locally — the alternative is being stuck signed in while offline.
         try? await Supa.client.auth.signOut()
         userID = nil
+        UpcomingWindows.forget()
         profileSyncPending = false
         // The next account on this phone is checked afresh before anything
         // is backed up for it (JourneyBackup's first rule).

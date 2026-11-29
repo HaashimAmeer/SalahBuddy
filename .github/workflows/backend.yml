@@ -250,7 +250,7 @@ jobs:
             echo "### Staging deploy"
             echo
             echo "- migrations pushed"
-            echo "- edge functions deployed (\`notify\`, \`retention\`, \`sweep-orphans\`)"
+            echo "- edge functions deployed (\`notify\`, \`retention\`, \`sweep-orphans\`, \`live-start\`)"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------

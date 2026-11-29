@@ -411,13 +411,17 @@ final class CircleSync: ObservableObject {
     /// `announce` is what tells §6's friend-activity push apart from paperwork.
     /// A prayer logged just now is worth waking a friend for; the join
     /// backfill's week of already-prayed prayers is not (see `backfillWeek`).
+    /// 2026-11-28: your home AREA, when you chose to share it — kept current
+    /// by `AppState` from settings, so a Home post carries "Home · Education
+    /// Hill" and its grid square. nil: Home posts say just "Home".
+    var homeArea: HomeArea?
+
     func postLogged(_ log: PrayerLog, photoFilename: String? = nil,
                     travelCombined: Bool = false, announce: Bool = true) {
         guard let circleID: UUID = liveCircleID, let userID: UUID = liveUserID else { return }
-        let label: String? = AppState.placeLabel(for: log)
         let post: RemotePost = RemotePost.from(log: log, userID: userID, circleID: circleID,
-                                               placeLabel: label, photoPath: nil,
-                                               travelCombined: travelCombined)
+                                               photoPath: nil, travelCombined: travelCombined,
+                                               homeArea: homeArea)
         enqueue(.upsertPost(post))
         // AFTER the enqueue, not before: `enqueue` re-anchors on an identity
         // change, and re-anchoring clears this set. The drain it kicks is a

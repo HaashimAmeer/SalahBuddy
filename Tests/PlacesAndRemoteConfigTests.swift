@@ -53,9 +53,10 @@ final class PlacesAndRemoteConfigTests: XCTestCase {
     // MARK: - Pins
 
     func testTheCircleMapNeverPinsHomeOrWork() {
+        // Home arrives with a location only as an opted-in area — and then it
+        // is drawn as a square, never a pin (see the home-area test below).
         let visits = [
-            PlacesMap.Visit(memberName: "Mina", isYou: false, label: "🏠 Home",
-                            latitude: 47.61, longitude: -122.33),
+            PlacesMap.Visit(memberName: "Mina", isYou: false, label: "🏠 Home"),
             PlacesMap.Visit(memberName: "Mina", isYou: false, label: "💼 Work",
                             latitude: 47.62, longitude: -122.34),
             PlacesMap.Visit(memberName: "Mina", isYou: false, label: "🕌 Masjid",
@@ -67,6 +68,7 @@ final class PlacesAndRemoteConfigTests: XCTestCase {
         let pins = PlacesMap.circlePins(from: visits)
         XCTAssertEqual(pins.count, 1)
         XCTAssertEqual(pins.first?.label, "Masjid")
+        XCTAssertEqual(pins.first?.isArea, true, "an unflagged masjid is ~1 km: a square")
         XCTAssertEqual(pins.first?.count, 2)
         XCTAssertEqual(pins.first?.people, ["Mina", "You"])
     }

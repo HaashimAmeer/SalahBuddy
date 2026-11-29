@@ -79,6 +79,10 @@ targets:
         # FETCH (that is a different mode, deliberately absent).
         UIBackgroundModes:
           - remote-notification
+          - fetch
+        # 2026-11-28: the periodic refresh that notices a time-zone change.
+        BGTaskSchedulerPermittedIdentifiers:
+          - org.amacvoters.salahbuddymock.refresh
         # v5 §6 (P4): the Live Activity. Without this key ActivityKit reports
         # `areActivitiesEnabled == false` on every device and `Activity.request`
         # throws — which looks exactly like a person having turned Live

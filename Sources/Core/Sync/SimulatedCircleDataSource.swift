@@ -54,13 +54,26 @@ struct SimulatedCircleDataSource: CircleDataSource {
         // Pick one of three spots per buddy and kind.
         let which = Int(seed % 3)
         var hash: UInt64 = 0xcbf29ce484222325
-        for byte in "\(buddy.name)|\(tag.rawValue)|\(which)".utf8 {
+        // A masjid is a shared public place: keyed by its name alone, so two
+        // buddies at Masjid Al-Noor stand on the same pin.
+        let key = tag == .masjid ? "masjid|\(which)" : "\(buddy.name)|\(tag.rawValue)|\(which)"
+        for byte in key.utf8 {
             hash = (hash ^ UInt64(byte)) &* 0x100000001b3
         }
         let dx = (Double(hash & 0xffff) / Double(0xffff) - 0.5) * 0.07
         let dy = (Double((hash >> 16) & 0xffff) / Double(0xffff) - 0.5) * 0.05
         return (((anchor.latitude + dy) * 100).rounded() / 100,
                 ((anchor.longitude + dx) * 100).rounded() / 100)
+    }
+
+    /// Demo masjids behave like saved ones: an exact pin (2026-11-28).
+    func spotIsPrecise(forMember id: String, prayer: Prayer, dayKey: String,
+                       window: PrayerWindow?, asOf now: Date) -> Bool {
+        guard let buddy = buddy(forMember: id),
+              let window,
+              case .inWindow(_, _, let seed) =
+                BuddySimulator.outcome(for: buddy, dayKey: dayKey, window: window) else { return false }
+        return BuddySimulator.placeTag(seed: seed) == .masjid
     }
 
     func entry(forMember id: String, prayer: Prayer, dayKey: String,
@@ -72,7 +85,10 @@ struct SimulatedCircleDataSource: CircleDataSource {
             guard now >= loggedAt else { return (.waiting, nil) }
             let content: PostContent = .illustration(seed: seed)
             let tag: PlaceTag? = BuddySimulator.placeTag(seed: seed)
-            let label: String? = tag.map { "\($0.emoji) \($0.displayName)" }
+            let label: String? = tag.map {
+                $0 == .masjid ? "\($0.emoji) \(BuddySimulator.demoMasjidName(seed: seed))"
+                              : "\($0.emoji) \($0.displayName)"
+            }
             return (.posted(content, tier: tier, at: loggedAt), label)
         case .qada(let at):
             if now >= at { return (.qada(at: at), nil) }

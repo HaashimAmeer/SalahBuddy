@@ -1,4 +1,5 @@
 import Foundation
+import ActivityKit
 import UserNotifications
 
 /// Schedules the next 48h of local prayer notifications:
@@ -116,6 +117,14 @@ final class NotificationManager {
                                                       startedSolo: profile.startedSolo).isEmpty
 
         let horizon = now.addingTimeInterval(Self.horizonHours * 3600)
+        // 2026-11-28: when the Live Activity will start itself (push-to-start
+        // needs: the setting on, iOS allowing it, and an account the server
+        // can push to), it IS the "prayer came in" moment — so the plain
+        // notification steps aside. Anyone else keeps the notification.
+        let liveActivityCoversStart = Self.liveActivityReplacesStart(
+            settingOn: settings.liveActivity,
+            systemAllows: ActivityAuthorizationInfo().areActivitiesEnabled,
+            signedIn: CircleService.sessionUserID() != nil)
         let coords = activeCoordinates(settings: settings)
         let calendar = Calendar.current
 
@@ -132,7 +141,10 @@ final class NotificationManager {
 
             for window in schedule.windows {
                 // v3.6: each kind is its own toggle (design session).
-                if settings.notifyPrayerStart {
+                // 2026-11-28: paused after a time-zone change, until a fresh
+                // fix — these would be the old place's times.
+                if TravelPause.isActive { continue }
+                if settings.notifyPrayerStart && !liveActivityCoversStart {
                     scheduleStart(for: window, dayKey: schedule.dayKey,
                                   now: now, horizon: horizon, streak: profile.streak,
                                   hasCircle: hasCircle, center: center)
@@ -146,6 +158,20 @@ final class NotificationManager {
                     scheduleFriendActivity(for: window, dayKey: schedule.dayKey,
                                            now: now, horizon: horizon, profile: profile,
                                            center: center)
+                }
+                // 2026-11-28: one "Prayed in jamaat?" after a quick post.
+                // Part of the rebuild (not a one-off add) so the clean slate
+                // above can't wipe it, and answering drops it on its own.
+                for log in logs where log.prayer == window.prayer && log.dayKey == schedule.dayKey {
+                    guard let fire = Self.jamaatReminderDate(log: log, windowEnd: window.end,
+                                                             now: now) else { continue }
+                    let content = UNMutableNotificationContent()
+                    content.title = "Prayed \(window.prayer.displayName) in jamaat? 🕌"
+                    content.body = "Tap to answer on your post. It can lift your XP."
+                    content.sound = .default
+                    add(content: content, fireDate: fire,
+                        identifier: "\(Self.idPrefix)jamaat.\(log.id.uuidString)",
+                        now: now, center: center)
                 }
             }
         }
@@ -253,6 +279,21 @@ final class NotificationManager {
     }
 
     // MARK: - Helpers
+
+    nonisolated static func liveActivityReplacesStart(settingOn: Bool, systemAllows: Bool,
+                                                      signedIn: Bool) -> Bool {
+        settingOn && systemAllows && signedIn
+    }
+
+    /// When the one jamaat reminder for a quick post fires: 15 minutes after
+    /// it, while the question is still open and the window still is — never
+    /// after the answer, never once it can't be answered.
+    nonisolated static let jamaatReminderDelay: TimeInterval = 15 * 60
+    nonisolated static func jamaatReminderDate(log: PrayerLog, windowEnd: Date, now: Date) -> Date? {
+        guard log.jamaatUnanswered == true, log.tier.isInWindow else { return nil }
+        let fire = log.loggedAt.addingTimeInterval(jamaatReminderDelay)
+        return fire > now && fire < windowEnd ? fire : nil
+    }
 
     private func activeCoordinates(settings: AppSettings) -> (latitude: Double, longitude: Double) {
         let live = LocationProvider.shared.deviceCoordinate.map { ($0.latitude, $0.longitude) }

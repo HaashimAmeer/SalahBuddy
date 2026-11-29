@@ -180,8 +180,16 @@ struct CelebrationOverlay: View {
     private func fire() {
         appeared = false
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { appeared = true }
-        if let result = state.celebration, isBigMoment(result) { confettiTrigger += 1 }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
+        if let result = state.celebration, isBigMoment(result) {
+            confettiTrigger += 1
+            // 2026-11-28 haptics pass: a bigger moment gets a second, heavier
+            // beat as the confetti bursts — "da-DUM", not the same tap as
+            // any other post.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                UIImpactFeedbackGenerator(style: .heavy).impactOccurred(intensity: 1)
+            }
+        }
     }
 
     private func isBigMoment(_ r: LogResult) -> Bool {

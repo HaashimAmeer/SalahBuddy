@@ -9,6 +9,12 @@ import SwiftUI
 /// place is its own step under Place.
 struct EditPostCard: View {
     let log: PrayerLog
+    /// 2026-11-28: opened from Today's "Add a caption" line — straight to the
+    /// caption, and its Done saves and closes (one step, not two).
+    var captionOnly = false
+    /// Opened from the photo's "+ Add place" pill: straight to the place
+    /// picker, and Done saves and closes.
+    var placeOnly = false
     @EnvironmentObject private var state: AppState
     @Environment(\.closeModal) private var close
 
@@ -18,6 +24,7 @@ struct EditPostCard: View {
     @State private var caption = ""
     @State private var place: PlaceTag?
     @State private var placeName: String?
+    @State private var jamaat = false
     /// Shows the "Saved" badge on the place just added, for a moment.
     @State private var justSaved = false
     @State private var editingPlace: SavedPlace?
@@ -49,6 +56,9 @@ struct EditPostCard: View {
             caption = log.caption ?? ""
             place = log.placeTag
             placeName = log.placeName
+            jamaat = log.jamaat
+            if captionOnly { step = .caption }
+            if placeOnly { step = .place }
         }
     }
 
@@ -96,8 +106,9 @@ struct EditPostCard: View {
                 value: caption.isEmpty ? "Add a caption" : caption) { go(.caption) }
             row(icon: "mappin.circle.fill", tint: Theme.amber, label: "Place",
                 value: placeSummary) { go(.place) }
+            if log.tier.isInWindow { jamaatRow }
             ChunkyButton(title: "Save changes", color: Theme.green, isEnabled: hasChanges) {
-                state.editPost(id: log.id, caption: caption, placeTag: place, placeName: placeName)
+                save()
                 close()
             }
             .padding(.top, 6)
@@ -110,8 +121,60 @@ struct EditPostCard: View {
         return "\(place.emoji) \(place.displayName)"
     }
 
+    /// 2026-11-28: jamaat is answerable after posting, until the window
+    /// closes — then it locks, since it can change XP.
+    private var jamaatEditable: Bool { state.jamaatEditable(log) }
+
+    private var jamaatRow: some View {
+        Button {
+            guard jamaatEditable else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(Theme.spring) { jamaat.toggle() }
+        } label: {
+            HStack(spacing: 12) {
+                Text("🕌")
+                    .font(.system(size: 18))
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(Theme.green.opacity(0.14)))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("In jamaat")
+                        .font(Theme.sans(12, .semibold))
+                        .foregroundStyle(Theme.inkMuted)
+                    Text(jamaatEditable
+                         ? (jamaat ? "Yes" : (log.jamaatUnanswered == true ? "Not answered" : "No"))
+                         : "Locked — \(log.prayer.displayName)'s window has closed")
+                        .font(Theme.sans(15, .semibold))
+                        .foregroundStyle(jamaatEditable ? Theme.inkDeep : Theme.inkMuted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: jamaat ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(jamaat ? Theme.green : Theme.mist)
+                    .opacity(jamaatEditable ? 1 : 0.5)
+            }
+            .padding(12)
+            .background(Theme.bg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.pressable)
+        .disabled(!jamaatEditable)
+    }
+
+    private func save() {
+        if jamaatEditable, jamaat != log.jamaat || log.jamaatUnanswered == true {
+            state.setJamaat(id: log.id, jamaat)
+        }
+        let captionOrPlaceChanged = PrayerLog.normalizedCaption(caption) != log.caption
+            || place != log.placeTag
+            || (place == nil ? nil : placeName) != log.placeName
+        if captionOrPlaceChanged {
+            state.editPost(id: log.id, caption: caption, placeTag: place, placeName: placeName)
+        }
+    }
+
     private var hasChanges: Bool {
-        PrayerLog.normalizedCaption(caption) != log.caption
+        (jamaatEditable && jamaat != log.jamaat)
+            || PrayerLog.normalizedCaption(caption) != log.caption
             || place != log.placeTag
             || (place == nil ? nil : placeName) != log.placeName
     }
@@ -176,7 +239,10 @@ struct EditPostCard: View {
                     .monospacedDigit()
             }
             .padding(.top, -6)
-            ChunkyButton(title: "Done", color: Theme.green, isEnabled: true) { go(.list) }
+            ChunkyButton(title: captionOnly ? "Save caption" : "Done", color: Theme.green,
+                         isEnabled: true) {
+                if captionOnly { save(); close() } else { go(.list) }
+            }
         }
     }
 
@@ -193,7 +259,13 @@ struct EditPostCard: View {
                 try? await Task.sleep(for: .seconds(2.2))
                 withAnimation(Theme.spring) { justSaved = false }
             }
-            ChunkyButton(title: "Done", color: Theme.green, isEnabled: true) { go(.list) }
+            if place == .home, state.settings.shareHomeArea == nil {
+                HomeAreaPrompt()
+            }
+            ChunkyButton(title: placeOnly ? "Save place" : "Done", color: Theme.green,
+                         isEnabled: true) {
+                if placeOnly { save(); close() } else { go(.list) }
+            }
         }
     }
 

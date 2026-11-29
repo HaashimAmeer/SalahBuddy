@@ -555,16 +555,7 @@ final class WidgetWriterTests: XCTestCase {
         let found = try XCTUnwrap(slot,
                                   "no window in a fortnight left the demo circle owing a prayer")
 
-        // Twenty minutes in, nobody is late and nobody is a nudge target —
-        // v3.6's rule, which the Today screen has always applied and which the
-        // home screen now applies to the same minute.
-        travel(to: found.window.start.addingTimeInterval(20 * 60), state)
-        let early: WidgetSnapshot = try XCTUnwrap(published())
-        XCTAssertEqual(early.window?.prayer, found.window.prayer)
-        XCTAssertTrue(early.circle.waiting.isEmpty,
-                      "offered too soon: \(early.circle.waiting.map { $0.name })")
-
-        // Half an hour in, they are.
+        // Inside the window they are a nudge target (no wait since 2026-11-28).
         travel(to: found.window.start.addingTimeInterval(grace + 60), state)
         let live: WidgetSnapshot = try XCTUnwrap(published())
         let target = try XCTUnwrap(live.circle.waiting.first { $0.userID == found.member.id })
