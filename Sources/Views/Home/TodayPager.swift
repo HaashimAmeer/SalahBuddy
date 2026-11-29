@@ -822,12 +822,13 @@ struct PrayerCard: View {
     }
 
     private func undoMadeUp(_ log: PrayerLog) {
-        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
         withAnimation(Theme.spring) { state.undoLog(id: log.id) }
     }
 
     private func undo() {
-        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        // Taking XP back feels different from earning it.
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
         withAnimation(Theme.spring) {
             state.undoLog(page.prayer)
             if let partner = page.combinedWith { state.undoLog(partner) }
@@ -946,6 +947,9 @@ struct PrayerCard: View {
             }
             .buttonStyle(.pressable)
             .accessibilityLabel("What the XP bar means")
+            // One soft tick as the XP on offer drops a stage, while you're
+            // looking at it.
+            .sensoryFeedback(.impact(weight: .light, intensity: 0.6), trigger: tier)
         }
     }
 

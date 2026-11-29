@@ -1140,6 +1140,7 @@ struct SettingsView: View {
                                 isPresented: $showDeleteAccountConfirm,
                                 titleVisibility: .visible) {
                 Button("Delete my account", role: .destructive) {
+                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
                     Task { await deleteAccount() }
                 }
                 Button("Keep my account", role: .cancel) {}
