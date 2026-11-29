@@ -1277,13 +1277,24 @@ posted, not resting, and the person has a push-to-start token. Claims are
 atomic (`claim_due_live_activity_starts`), so nobody is started twice, and a
 card the phone started itself is marked with `mark_window_started`.
 
-**One-time setup per project** (the migration can't hold secrets — this repo
-is public). In the SQL editor:
+**One-time setup per project**: the project's URL, which is not a secret but
+differs per project. In the SQL editor:
 
 ```sql
 select vault.create_secret('https://<project-ref>.supabase.co', 'project_url');
-select vault.create_secret('<service role key>', 'service_role_key');
 ```
 
-Until both exist the tick does nothing and says why in `cron.job_run_details`.
-Check it with `select public.kick_live_activity_starts();` (as service_role).
+That is all. **No service role key is stored anywhere** (2026-11-29,
+`20261129000100_live_start_keyless.sql`): the migration makes a random token
+once, in `internal.live_start_token` (a schema the API does not serve, with
+nothing granted to anon/authenticated), and the tick sends it as
+`x-live-start-token`. `live-start` runs with `verify_jwt = false` and asks
+`live_start_token_ok()` (service_role only) whether the token is right,
+refusing anything else; a service role bearer still works for a manual run.
+The token can only ask for a pass the job would run within a minute anyway,
+it needs no rotation, and it does not depend on Supabase's key format (the
+new `sb_secret_` keys are not JWTs). The migration also deletes any
+`service_role_key` an earlier setup put in Vault.
+
+Until `project_url` exists the tick does nothing and says why in
+`cron.job_run_details`. Check it with `select public.kick_live_activity_starts();` (as service_role).

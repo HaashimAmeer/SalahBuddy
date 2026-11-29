@@ -29,6 +29,30 @@ import {
   type LiveActivityFace,
 } from "../_shared/liveactivity.ts";
 
+/// 2026-11-29: who may run a pass. The per-minute job sends the token the
+/// database made for itself (`x-live-start-token`), which only the database
+/// can vouch for; a person running it by hand may still send the service
+/// role key as a bearer token. Anything else is refused — the gateway's
+/// verify_jwt is off for this function, so this check is the only door.
+export async function authorizeLiveStart(
+  headers: Headers,
+  admin: Client,
+  serviceRoleKey: string | undefined,
+  isServiceRole: (jwt: string, key?: string) => boolean,
+  bearer: (h: string | null) => string | null,
+): Promise<void> {
+  const token = headers.get("x-live-start-token")?.trim() ?? "";
+  if (token !== "") {
+    const { data, error } = await admin.rpc("live_start_token_ok", { p_token: token });
+    if (error) throw new HttpError(500, "token_check_failed", error.message);
+    if (data === true) return;
+    throw new HttpError(403, "bad_live_start_token");
+  }
+  const jwt = bearer(headers.get("Authorization"));
+  if (jwt && isServiceRole(jwt, serviceRoleKey)) return;
+  throw new HttpError(jwt ? 403 : 401, jwt ? "service_role_required" : "missing_authorization");
+}
+
 export interface DueWindow {
   user_id: string;
   day_key: string;

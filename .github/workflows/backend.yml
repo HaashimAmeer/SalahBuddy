@@ -236,8 +236,8 @@ jobs:
 
       # --use-api bundles server-side, so no Docker image pull on the runner.
       # No slugs listed: every function under supabase/functions/ ships, with
-      # verify_jwt taken from config.toml (both are `true` — the functions
-      # carry no repo secret of their own).
+      # verify_jwt taken from config.toml (`true`, except live-start, which
+      # checks the database's own token itself — no repo secret either way).
       - name: Deploy edge functions
         if: steps.guard.outputs.configured == 'true'
         working-directory: backend
