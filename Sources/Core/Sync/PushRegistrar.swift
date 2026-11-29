@@ -223,12 +223,19 @@ struct LiveActivityRegistration: Equatable, Sendable {
     /// launch and after every state change, and a round trip per emission for a
     /// row that already says this is waste on a path that runs five times a day.
     var fingerprint: String {
-        [token, kind.rawValue, activityID ?? "", dayKey ?? "", prayer?.rawValue ?? "",
-         endsAt.map { String(Int($0.timeIntervalSince1970)) } ?? "",
-         opensAt.map { String(Int($0.timeIntervalSince1970)) } ?? "",
-         combinedWith?.rawValue ?? "",
-         environment, String(utcOffset)]
-            .joined(separator: "\u{1}")
+        // Built in steps: one literal this long is more than older Xcodes'
+        // type-checker will solve in time (CI, 2026-11-29).
+        func seconds(_ date: Date?) -> String {
+            date.map { String(Int($0.timeIntervalSince1970)) } ?? ""
+        }
+        var parts: [String] = [token, kind.rawValue, activityID ?? "", dayKey ?? ""]
+        parts.append(prayer?.rawValue ?? "")
+        parts.append(seconds(endsAt))
+        parts.append(seconds(opensAt))
+        parts.append(combinedWith?.rawValue ?? "")
+        parts.append(environment)
+        parts.append(String(utcOffset))
+        return parts.joined(separator: "\u{1}")
     }
 }
 
