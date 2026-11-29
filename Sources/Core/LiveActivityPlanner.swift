@@ -35,10 +35,11 @@ enum LiveActivityPlanner {
         /// 2026-11-28: you posted. Show "Posted ✓" with this final state for a
         /// moment, then go — the Lock Screen has nothing left to ask of you.
         case finish(PrayerWindowAttributes.ContentState)
-        /// The window MOVED under a running activity — Asr closed and Maghrib
-        /// opened while nobody was looking. Attributes are immutable for an
-        /// activity's life (they are its identity), so the only way to follow
-        /// is to retire the old one and start a new one.
+        /// The window moved under an activity too old to carry it — iOS ends
+        /// an activity about eight hours after it starts, so one born at Fajr
+        /// cannot be Dhuhr's. Retired at once and a fresh one started: still
+        /// one card on the Lock Screen, never two. (A YOUNG activity follows
+        /// the window with an `.update` — 2026-11-29, one card that moves.)
         case restart(PrayerWindowAttributes, PrayerWindowAttributes.ContentState)
     }
 
@@ -64,7 +65,7 @@ enum LiveActivityPlanner {
     /// carry one and §7 forbids a second store to put one in.
     static func contentState(for snapshot: WidgetSnapshot,
                              now: Date) -> PrayerWindowAttributes.ContentState {
-        PrayerWindowAttributes.ContentState(
+        let state = PrayerWindowAttributes.ContentState(
             prayedCount: snapshot.circle.prayedCount,
             memberCount: snapshot.circle.memberCount,
             youLogged: snapshot.you.logged,
@@ -72,6 +73,21 @@ enum LiveActivityPlanner {
                 PrayerWindowAttributes.Face(name: $0.name, emoji: $0.emoji, tier: $0.tier)
             },
             updatedAt: now.timeIntervalSince1970)
+        // The window rides in the state so the SAME activity can be moved into
+        // the next one (`PrayerWindowAttributes.current`).
+        return attributes(for: snapshot).map { state.about($0) } ?? state
+    }
+
+    /// How long one activity may be carried from window to window. iOS ends a
+    /// Live Activity about eight hours after it starts; past seven, the next
+    /// window gets a fresh one rather than a card that dies mid-prayer.
+    static let maxCarry: TimeInterval = 7 * 3600
+
+    /// Whether `running` can still be moved into another window at `now`. Its
+    /// age is measured from the FIRST window's opening — an activity never
+    /// starts before that, so this over-estimates and errs towards a restart.
+    static func canCarry(_ running: PrayerWindowAttributes, now: Date) -> Bool {
+        running.opensAt > 0 && now.timeIntervalSince1970 - running.opensAt < maxCarry
     }
 
     /// Whether an activity should be on screen at this instant.
@@ -141,7 +157,7 @@ enum LiveActivityPlanner {
         // the final state rather than vanishing mid-glance.
         if let snapshot, let running, snapshot.you.logged,
            let wanted = attributes(for: snapshot),
-           LiveActivityPlanner.isSameWindow(running.attributes, wanted) {
+           LiveActivityPlanner.isSameWindow(running.attributes.current(running.state), wanted) {
             return .finish(contentState(for: snapshot, now: now))
         }
         guard let snapshot, LiveActivityPlanner.shouldRun(snapshot: snapshot, now: now),
@@ -152,8 +168,12 @@ enum LiveActivityPlanner {
         }
         let state: PrayerWindowAttributes.ContentState = contentState(for: snapshot, now: now)
         guard let running else { return .start(wanted, state) }
-        guard LiveActivityPlanner.isSameWindow(running.attributes, wanted) else {
-            return .restart(wanted, state)
+        guard LiveActivityPlanner.isSameWindow(running.attributes.current(running.state), wanted) else {
+            // One card that moves: Asr closing into Maghrib is an UPDATE of the
+            // card already there, the way a scoreboard moves to the next
+            // quarter. Only an activity iOS is about to retire is replaced.
+            return canCarry(running.attributes, now: now)
+                ? .update(state) : .restart(wanted, state)
         }
         // `updatedAt` moves on every publish and nothing renders it as a
         // difference, so it is excluded from the comparison — otherwise every

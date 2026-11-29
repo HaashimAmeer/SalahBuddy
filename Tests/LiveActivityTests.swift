@@ -153,28 +153,58 @@ final class LiveActivityTests: XCTestCase {
         XCTAssertEqual(state.prayedCount, 3)
     }
 
-    func testAWindowThatMovedUnderARunningActivityIsRestarted() {
-        // Attributes are an activity's IDENTITY and cannot be updated, so Asr
-        // closing and Maghrib opening while nobody was looking can only be
-        // followed by retiring one and starting another.
+    func testANewWindowMovesTheSameCardInsteadOfStackingASecond() {
+        // 2026-11-29 — one card that updates, like a scoreboard: Asr closing
+        // into Maghrib is an UPDATE of the card already up, never a second card.
         let asr = snapshot(prayer: .asr)
         let live = running(asr, at: opensAt)
         let maghrib = snapshot(prayer: .maghrib)
-        guard case .restart(let attributes, _) =
+        guard case .update(let state) =
                 LiveActivityPlanner.plan(snapshot: maghrib, running: live,
                                          now: opensAt.addingTimeInterval(60)) else {
-            return XCTFail("the activity stayed on yesterday's prayer")
+            return XCTFail("a new window did not move the card already on screen")
         }
-        XCTAssertEqual(attributes.prayerRaw, Prayer.maghrib.rawValue)
+        XCTAssertEqual(state.prayer, Prayer.maghrib.rawValue)
+        // The card now draws Maghrib, though it was started for Asr.
+        let moved = live!.attributes.current(state)
+        XCTAssertEqual(moved.prayerRaw, Prayer.maghrib.rawValue)
+        XCTAssertEqual(moved.endsAt, endsAt.timeIntervalSince1970)
 
-        // The same prayer on a DIFFERENT schedule day is also a different
-        // activity — an isha logged after midnight carries yesterday's dayKey.
-        let tomorrow = snapshot(prayer: .asr, dayKey: "2026-08-25")
-        guard case .restart = LiveActivityPlanner.plan(snapshot: tomorrow, running: live,
-                                                       now: opensAt.addingTimeInterval(60))
-        else {
-            return XCTFail("a new day reused yesterday's activity")
+        // Once moved, the same window is just an ordinary card again.
+        let after = LiveActivityPlanner.Running(attributes: live!.attributes, state: state)
+        XCTAssertEqual(LiveActivityPlanner.plan(snapshot: maghrib, running: after,
+                                                now: opensAt.addingTimeInterval(90)), .none)
+    }
+
+    func testACardTooOldForIOSToKeepIsReplacedNotStacked() {
+        // iOS retires an activity ~8h after it starts, so past seven a new
+        // window gets a fresh card (the old one is ended at once).
+        // A card started for a Fajr that opened 7½ hours before this window.
+        var live = running(snapshot(prayer: .fajr), at: opensAt)!
+        live.attributes.opensAt = opensAt.addingTimeInterval(-7.5 * 3600).timeIntervalSince1970
+        let isha = snapshot(prayer: .isha)
+        guard case .restart(let attributes, _) =
+                LiveActivityPlanner.plan(snapshot: isha, running: live,
+                                         now: opensAt.addingTimeInterval(60)) else {
+            return XCTFail("an eight-hour-old card was carried into another window")
         }
+        XCTAssertEqual(attributes.prayerRaw, Prayer.isha.rawValue)
+    }
+
+    func testAStateWithNoWindowDrawsTheOneTheCardStartedFor() throws {
+        // A push from an older server says nothing about the window.
+        let old = try JSONDecoder().decode(
+            PrayerWindowAttributes.ContentState.self,
+            from: Data(#"{"prayedCount":1,"memberCount":3,"youLogged":false}"#.utf8))
+        let started = PrayerWindowAttributes(prayer: .asr, dayKey: "2026-08-24",
+                                             endsAt: endsAt, opensAt: opensAt)
+        XCTAssertEqual(started.current(old), started)
+
+        let moved = try JSONDecoder().decode(
+            PrayerWindowAttributes.ContentState.self,
+            from: Data(#"{"prayedCount":0,"memberCount":3,"youLogged":false,"prayer":"maghrib","dayKey":"2026-08-24","opensAt":10,"endsAt":20}"#.utf8))
+        XCTAssertEqual(started.current(moved).prayerRaw, "maghrib")
+        XCTAssertEqual(started.current(moved).opensAt, 10)
     }
 
     // MARK: - What the surface says

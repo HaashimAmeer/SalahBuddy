@@ -67,6 +67,24 @@ export interface LiveActivityContentState extends Record<string, unknown> {
   /// which ActivityKit uses to discard out-of-order updates) — this is what the
   /// activity may show a person as "as of".
   updatedAt: number;
+  /// 2026-11-29 — the window the card is about NOW. One card moves from window
+  /// to window (`PrayerWindowAttributes.current` on the device), so every push
+  /// that knows the window says it; one that leaves it out shows the window the
+  /// card was STARTED for. All optional, all numbers.
+  prayer?: string;
+  dayKey?: string;
+  opensAt?: number;
+  endsAt?: number;
+  combinedWith?: string;
+}
+
+/// The window a pushed content state is about.
+export interface LiveActivityWindow {
+  prayer: string;
+  dayKey: string;
+  opensAtSeconds?: number;
+  endsAtSeconds: number;
+  combinedWith?: string | null;
 }
 
 export interface LiveActivityAttributes extends Record<string, unknown> {
@@ -109,8 +127,9 @@ export function buildLiveActivityContentState(opts: {
   youLogged: boolean;
   faces?: readonly LiveActivityFace[];
   updatedAtSeconds: number;
+  window?: LiveActivityWindow | null;
 }): LiveActivityContentState {
-  return {
+  const state: LiveActivityContentState = {
     // Non-negative and ordered, because the device draws a progress track off
     // these two and a count above its own total is a ring past full.
     prayedCount: Math.max(0, Math.trunc(opts.prayedCount)),
@@ -123,6 +142,17 @@ export function buildLiveActivityContentState(opts: {
     })),
     updatedAt: Math.floor(opts.updatedAtSeconds),
   };
+  const w = opts.window;
+  if (w && w.prayer && w.dayKey && w.endsAtSeconds > 0) {
+    state.prayer = w.prayer;
+    state.dayKey = w.dayKey;
+    state.endsAt = Math.floor(w.endsAtSeconds);
+    if (w.opensAtSeconds !== undefined && w.opensAtSeconds > 0) {
+      state.opensAt = Math.floor(w.opensAtSeconds);
+    }
+    if (w.combinedWith) state.combinedWith = w.combinedWith;
+  }
+  return state;
 }
 
 /// The whole push, trimmed until Apple will accept it.
@@ -191,11 +221,7 @@ export function buildLiveActivityStartPush(opts: {
   faces?: readonly LiveActivityFace[];
   combinedWith?: string | null;
 }): { payload: Record<string, unknown>; bytes: number; facesDropped: number } {
-  const span = Math.max(0, opts.endsAtSeconds - opts.opensAtSeconds);
-  const firstDrop = opts.opensAtSeconds + span / 4;
-  const name = opts.combinedWith
-    ? `${prayerDisplayName(opts.prayer)} + ${prayerDisplayName(opts.combinedWith)}`
-    : prayerDisplayName(opts.prayer);
+  const { staleSeconds, alert, window } = windowOpening(opts);
   return buildLiveActivityPush({
     event: "start",
     attributes: buildLiveActivityAttributes({
@@ -211,11 +237,115 @@ export function buildLiveActivityStartPush(opts: {
       youLogged: false,
       faces: opts.faces,
       updatedAtSeconds: opts.nowSeconds,
+      window,
     }),
     timestampSeconds: opts.nowSeconds,
+    staleSeconds,
+    alert,
+  });
+}
+
+interface WindowOpening {
+  prayer: string;
+  dayKey: string;
+  opensAtSeconds: number;
+  endsAtSeconds: number;
+  nowSeconds: number;
+  prayedCount: number;
+  memberCount: number;
+  faces?: readonly LiveActivityFace[];
+  combinedWith?: string | null;
+}
+
+/// What a window opening says, whether it starts a card or moves one: stale
+/// at the end of the first quarter (the card names "+30 XP", untrue after),
+/// and the same "has come in" alert.
+function windowOpening(opts: WindowOpening): {
+  staleSeconds: number;
+  alert: { title: string; body: string };
+  window: LiveActivityWindow;
+} {
+  const span = Math.max(0, opts.endsAtSeconds - opts.opensAtSeconds);
+  const firstDrop = opts.opensAtSeconds + span / 4;
+  const name = opts.combinedWith
+    ? `${prayerDisplayName(opts.prayer)} + ${prayerDisplayName(opts.combinedWith)}`
+    : prayerDisplayName(opts.prayer);
+  return {
     staleSeconds: Math.floor(firstDrop > opts.nowSeconds ? firstDrop : opts.endsAtSeconds),
     alert: { title: `${name} has come in`, body: "Post when you've prayed" },
+    window: {
+      prayer: opts.prayer,
+      dayKey: opts.dayKey,
+      opensAtSeconds: opts.opensAtSeconds,
+      endsAtSeconds: opts.endsAtSeconds,
+      combinedWith: opts.combinedWith ?? null,
+    },
+  };
+}
+
+/// 2026-11-29 — the push that MOVES the card already on a Lock Screen into
+/// the window that just opened: one card, updated, the way a scoreboard moves
+/// to the next quarter — instead of a second card under the first.
+export function buildLiveActivityMovePush(opts: WindowOpening): {
+  payload: Record<string, unknown>;
+  bytes: number;
+  facesDropped: number;
+} {
+  const { staleSeconds, alert, window } = windowOpening(opts);
+  return buildLiveActivityPush({
+    event: "update",
+    contentState: buildLiveActivityContentState({
+      prayedCount: opts.prayedCount,
+      memberCount: opts.memberCount,
+      youLogged: false,
+      faces: opts.faces,
+      updatedAtSeconds: opts.nowSeconds,
+      window,
+    }),
+    timestampSeconds: opts.nowSeconds,
+    staleSeconds,
+    alert,
   });
+}
+
+/// How long one card may be carried from window to window. iOS retires an
+/// activity about eight hours after it starts; past seven the next window
+/// gets a fresh card (the old one ended at once), never a second one beside it.
+export const LIVE_ACTIVITY_MAX_CARRY_SECONDS = 7 * 3600;
+
+/// PURE — what a window opening does with one person's tokens. Cards young
+/// enough to carry are MOVED; older ones are ENDED; and only when nothing was
+/// moved does a push-to-start go out. Never both a move and a start: that is
+/// exactly the second card this exists to stop.
+export function planWindowOpening<
+  T extends { kind: string; born_at?: string | null },
+>(
+  tokens: readonly T[],
+  nowMs: number,
+  /// A card whose window this person already posted in was ended on the phone
+  /// ("Posted ✓" goes at once); a row still naming it is one the app could not
+  /// delete, and moving a card that is not there would leave no card at all.
+  finished: (row: T) => boolean = () => false,
+): { move: T[]; retire: T[]; start: T[] } {
+  const move: T[] = [];
+  const retire: T[] = [];
+  for (const row of tokens) {
+    if (row.kind !== "update") continue;
+    if (finished(row)) {
+      retire.push(row);
+      continue;
+    }
+    const born = row.born_at ? Date.parse(row.born_at) : NaN;
+    // Unknown birth (an older build's row) is treated as too old: a fresh
+    // card costs nothing, a moved card iOS has already retired is no card.
+    if (Number.isFinite(born) && nowMs - born < LIVE_ACTIVITY_MAX_CARRY_SECONDS * 1000) {
+      move.push(row);
+    } else {
+      retire.push(row);
+    }
+  }
+  const start = move.length > 0 ? [] : tokens.filter((row) => row.kind === "start");
+  return { move, retire, start };
 }
 
 export function prayerDisplayName(raw: string): string {
