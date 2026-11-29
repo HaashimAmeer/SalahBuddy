@@ -191,9 +191,19 @@ struct RemoteCircleDataSource: CircleDataSource {
               let post = snapshot.post(userID: userID, dayKey: dayKey, prayer: prayer,
                                        asOf: now),
               post.tier.isInWindow,
-              post.placeKind == .masjid || post.placeKind == .onTheGo,
+              // Home only ever arrives as an opted-in ~1 km area (the server
+              // refuses anything finer); Work never carries one.
+              post.placeKind == .masjid || post.placeKind == .onTheGo || post.placeKind == .home,
               let lat = post.placeLat, let lng = post.placeLng else { return nil }
         return (lat, lng)
+    }
+
+    func spotIsPrecise(forMember id: String, prayer: Prayer, dayKey: String,
+                       window: PrayerWindow?, asOf now: Date) -> Bool {
+        guard let userID = userID(forMember: id),
+              let post = snapshot.post(userID: userID, dayKey: dayKey, prayer: prayer,
+                                       asOf: now) else { return false }
+        return post.placePrecise && post.placeKind != .home
     }
 
     /// Treats an empty string as absent — a column that came back "" must not

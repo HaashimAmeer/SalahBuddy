@@ -9,7 +9,10 @@ import PhotosUI
 /// friendly fallback with "Use a demo photo" (PhotoStore.demoImage) and a
 /// photo-library picker — the flow never dead-ends (§6.2).
 struct CameraCaptureView: View {
-    let onCapture: (UIImage) -> Void
+    /// The image, and WHEN it was taken — set for the in-app camera (and the
+    /// simulator's demo photo, its stand-in), nil for a library photo, whose
+    /// time we can't vouch for (2026-11-28: the post's XP is locked to it).
+    let onCapture: (UIImage, Date?) -> Void
     let onCancel: () -> Void
 
     private enum Mode: Equatable {
@@ -48,7 +51,7 @@ struct CameraCaptureView: View {
         .sheet(isPresented: $showLibraryPicker) {
             LibraryPicker { image in
                 showLibraryPicker = false
-                if let image { onCapture(image) }
+                if let image { onCapture(image, nil) }
             }
             .ignoresSafeArea()
         }
@@ -134,7 +137,7 @@ struct CameraCaptureView: View {
                                  color: Theme.green, isEnabled: true) {
                         let seed = UInt64(bitPattern:
                             Int64(AppClock.now.timeIntervalSince1970 * 1000))
-                        onCapture(PhotoStore.demoImage(seed: seed))
+                        onCapture(PhotoStore.demoImage(seed: seed), AppClock.now)
                     }
 
                     ChunkyButton(title: "Choose from library",
@@ -152,7 +155,7 @@ struct CameraCaptureView: View {
 // MARK: - UIImagePickerController (.camera) wrapper
 
 private struct CameraPicker: UIViewControllerRepresentable {
-    let onCapture: (UIImage) -> Void
+    let onCapture: (UIImage, Date?) -> Void
     let onCancel: () -> Void
     let onUnavailable: () -> Void
 
@@ -182,7 +185,7 @@ private struct CameraPicker: UIViewControllerRepresentable {
             didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
         ) {
             if let image = (info[.editedImage] ?? info[.originalImage]) as? UIImage {
-                parent.onCapture(image)
+                parent.onCapture(image, AppClock.now)
             } else {
                 parent.onCancel()
             }
@@ -234,6 +237,6 @@ private struct LibraryPicker: UIViewControllerRepresentable {
 
 #if DEBUG
 #Preview {
-    CameraCaptureView(onCapture: { _ in }, onCancel: {})
+    CameraCaptureView(onCapture: { _, _ in }, onCancel: {})
 }
 #endif

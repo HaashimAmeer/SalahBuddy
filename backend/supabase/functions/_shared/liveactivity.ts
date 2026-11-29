@@ -78,6 +78,8 @@ export interface LiveActivityAttributes extends Record<string, unknown> {
   /// a missing one as 0 and draws no progress bar, which is the honest answer
   /// — a bar needs both ends. Send it whenever the caller knows it.
   opensAt?: number;
+  /// 2026-11-28: travel mode's folded prayer ("asr" under a dhuhr window).
+  combinedWith?: string;
 }
 
 export function buildLiveActivityAttributes(opts: {
@@ -85,6 +87,7 @@ export function buildLiveActivityAttributes(opts: {
   dayKey: string;
   endsAtSeconds: number;
   opensAtSeconds?: number;
+  combinedWith?: string | null;
 }): LiveActivityAttributes {
   const attributes: LiveActivityAttributes = {
     prayer: opts.prayer,
@@ -96,6 +99,7 @@ export function buildLiveActivityAttributes(opts: {
   if (opts.opensAtSeconds !== undefined && opts.opensAtSeconds > 0) {
     attributes.opensAt = Math.floor(opts.opensAtSeconds);
   }
+  if (opts.combinedWith) attributes.combinedWith = opts.combinedWith;
   return attributes;
 }
 
@@ -140,6 +144,7 @@ export function buildLiveActivityPush(opts: {
   staleSeconds?: number;
   dismissalSeconds?: number;
   data?: Record<string, unknown>;
+  alert?: { title: string; body: string };
 }): { payload: Record<string, unknown>; bytes: number; facesDropped: number } {
   let faces: LiveActivityFace[] = [...opts.contentState.faces];
   let dropped = 0;
@@ -155,6 +160,7 @@ export function buildLiveActivityPush(opts: {
       staleSeconds: opts.staleSeconds,
       dismissalSeconds: opts.dismissalSeconds,
       data: opts.data,
+      alert: opts.alert,
     });
     if (fitsLiveActivityBudget(payload) || faces.length === 0) {
       return {
@@ -165,6 +171,61 @@ export function buildLiveActivityPush(opts: {
     }
     faces = faces.slice(0, faces.length - 1);
     dropped++;
+  }
+}
+
+/// 2026-11-28 — the push that puts the card on a Lock Screen whose app is
+/// closed, sent by `live-start` the minute a window opens.
+///
+/// The stale date is the end of the window's FIRST quarter: the card names
+/// "+30 XP", which stops being true then, and a stale card switches to
+/// "Pray before …" on its own (the app moves it on when it next runs).
+export function buildLiveActivityStartPush(opts: {
+  prayer: string;
+  dayKey: string;
+  opensAtSeconds: number;
+  endsAtSeconds: number;
+  nowSeconds: number;
+  prayedCount: number;
+  memberCount: number;
+  faces?: readonly LiveActivityFace[];
+  combinedWith?: string | null;
+}): { payload: Record<string, unknown>; bytes: number; facesDropped: number } {
+  const span = Math.max(0, opts.endsAtSeconds - opts.opensAtSeconds);
+  const firstDrop = opts.opensAtSeconds + span / 4;
+  const name = opts.combinedWith
+    ? `${prayerDisplayName(opts.prayer)} + ${prayerDisplayName(opts.combinedWith)}`
+    : prayerDisplayName(opts.prayer);
+  return buildLiveActivityPush({
+    event: "start",
+    attributes: buildLiveActivityAttributes({
+      prayer: opts.prayer,
+      dayKey: opts.dayKey,
+      endsAtSeconds: opts.endsAtSeconds,
+      opensAtSeconds: opts.opensAtSeconds,
+      combinedWith: opts.combinedWith,
+    }),
+    contentState: buildLiveActivityContentState({
+      prayedCount: opts.prayedCount,
+      memberCount: opts.memberCount,
+      youLogged: false,
+      faces: opts.faces,
+      updatedAtSeconds: opts.nowSeconds,
+    }),
+    timestampSeconds: opts.nowSeconds,
+    staleSeconds: Math.floor(firstDrop > opts.nowSeconds ? firstDrop : opts.endsAtSeconds),
+    alert: { title: `${name} has come in`, body: "Post when you've prayed" },
+  });
+}
+
+export function prayerDisplayName(raw: string): string {
+  switch (raw) {
+    case "fajr": return "Fajr";
+    case "dhuhr": return "Dhuhr";
+    case "asr": return "Asr";
+    case "maghrib": return "Maghrib";
+    case "isha": return "Isha";
+    default: return "Prayer";
   }
 }
 

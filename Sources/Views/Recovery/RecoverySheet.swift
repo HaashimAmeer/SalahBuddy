@@ -43,6 +43,10 @@ struct RechargeBody: View {
     @EnvironmentObject private var state: AppState
 
     @State private var pulse = false
+    /// Set when a tap finishes a full 33/33/34 round (2026-11-28): the counter
+    /// steps aside for a clear "round complete" moment, and the person
+    /// chooses whether to go again.
+    @State private var roundJustFinished = false
 
     var body: some View {
         VStack(spacing: 20) {
@@ -100,6 +104,9 @@ struct RechargeBody: View {
                     .foregroundStyle(Theme.inkMuted)
             }
 
+            if roundJustFinished {
+                roundComplete(rounds: total / Recharge.roundTotal)
+            } else {
             Button {
                 tap(currentPhraseIndex: p.phraseIndex)
             } label: {
@@ -128,6 +135,7 @@ struct RechargeBody: View {
             Text("Tap to count")
                 .font(Theme.sans(12, .semibold))
                 .foregroundStyle(Theme.inkMuted.opacity(0.8))
+            }
 
         }
         .padding(20)
@@ -135,12 +143,74 @@ struct RechargeBody: View {
         .cardStyle()
     }
 
+    /// The round's end: a check, how many rounds today, and the choice.
+    private func roundComplete(rounds: Int) -> some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle().fill(Theme.green)
+                VStack(spacing: 4) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 44, weight: .heavy))
+                    Text("Round complete")
+                        .font(Theme.sans(15, .bold))
+                }
+                .foregroundStyle(.white)
+            }
+            .frame(width: 210, height: 210)
+            Text(rounds == 1 ? "1 full round today" : "\(rounds) full rounds today")
+                .font(Theme.sans(13, .semibold))
+                .foregroundStyle(Theme.inkMuted)
+            HStack(spacing: 10) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(Theme.spring) { roundJustFinished = false }
+                } label: {
+                    Text("Another round")
+                        .font(Theme.sans(15, .bold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Capsule().fill(Theme.green))
+                }
+                .buttonStyle(.pressable)
+                Button {
+                    withAnimation(Theme.spring) { roundJustFinished = false }
+                } label: {
+                    Text("Done")
+                        .font(Theme.sans(15, .bold))
+                        .foregroundStyle(Theme.green)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Capsule().strokeBorder(Theme.green.opacity(0.5), lineWidth: 1.5))
+                }
+                .buttonStyle(.pressable)
+            }
+        }
+        .transition(.scale(scale: 0.9).combined(with: .opacity))
+    }
+
     private func tap(currentPhraseIndex: Int) {
+        let before = state.dhikrToday
         state.tapTasbih()
-        let newIndex = Recharge.position(forTotal: state.dhikrToday).phraseIndex
-        // Heavier feedback when a 33/34 set just completed (phrase changed).
-        UIImpactFeedbackGenerator(style: newIndex != currentPhraseIndex ? .heavy : .light)
-            .impactOccurred()
+        let after = state.dhikrToday
+        let newIndex = Recharge.position(forTotal: after).phraseIndex
+        if after / Recharge.roundTotal > before / Recharge.roundTotal {
+            // A full round (2026-11-28): success, then a firm knock, and the
+            // counter steps aside until they choose to go again.
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                UIImpactFeedbackGenerator(style: .heavy).impactOccurred(intensity: 1)
+            }
+            withAnimation(Theme.spring) { roundJustFinished = true }
+        } else if newIndex != currentPhraseIndex {
+            // Switched phrase: a double knock, unmistakable from a count
+            // without looking at the screen.
+            let knock = UIImpactFeedbackGenerator(style: .heavy)
+            knock.impactOccurred(intensity: 1)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { knock.impactOccurred(intensity: 1) }
+        } else {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
         withAnimation(.easeOut(duration: 0.08)) { pulse = true }
         withAnimation(.easeOut(duration: 0.20).delay(0.08)) { pulse = false }
     }

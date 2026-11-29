@@ -64,6 +64,10 @@ struct PrayerWindowAttributes: ActivityAttributes, Equatable {
     /// be worse than no bar.
     var opensAt: Double = 0
 
+    /// 2026-11-28: travel mode's partner prayer — the card reads "Dhuhr + Asr".
+    /// nil for an ordinary window (and from any server or build without it).
+    var combinedWithRaw: String? = nil
+
     /// The window as a range, or nil when this activity predates `opensAt` or
     /// carries a nonsensical one.
     var span: ClosedRange<Date>? {
@@ -92,6 +96,7 @@ struct PrayerWindowAttributes: ActivityAttributes, Equatable {
         case dayKey
         case endsAt
         case opensAt
+        case combinedWithRaw = "combinedWith"
     }
 
     init(from decoder: Decoder) throws {
@@ -100,6 +105,7 @@ struct PrayerWindowAttributes: ActivityAttributes, Equatable {
         dayKey = (try? c.decodeIfPresent(String.self, forKey: .dayKey)) ?? ""
         endsAt = (try? c.decodeIfPresent(Double.self, forKey: .endsAt)) ?? 0
         opensAt = (try? c.decodeIfPresent(Double.self, forKey: .opensAt)) ?? 0
+        combinedWithRaw = (try? c.decodeIfPresent(String.self, forKey: .combinedWithRaw)) ?? nil
     }
 
     /// One person who has prayed this window.

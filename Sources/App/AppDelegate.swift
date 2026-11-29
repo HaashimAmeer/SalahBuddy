@@ -1,5 +1,6 @@
 import UIKit
 import UserNotifications
+import BackgroundTasks
 
 /// The app's one UIKit delegate. Everything in it is here because SwiftUI has
 /// no equivalent: APNs hands a device token to a `UIApplicationDelegate` and
@@ -31,6 +32,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // Must be set before launch finishes, or notifications that arrive
         // during launch are delivered with no delegate to ask.
         UNUserNotificationCenter.current().delegate = self
+        // 2026-11-28: a periodic background refresh, so a time-zone change
+        // (a flight) is noticed — and the old place's pushes paused — without
+        // waiting for the app to be opened. iOS decides when; best effort.
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: AppDelegate.refreshTaskID,
+                                        using: nil) { task in
+            AppDelegate.handleBackgroundRefresh(task)
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                               object: nil, queue: .main) { _ in
+            AppDelegate.scheduleBackgroundRefresh()
+        }
         // NOT `registerForRemoteNotifications()` here: §1 says a solo user
         // never needs an account, so the token is only ever asked for once a
         // real circle exists. `PushRegistrar.refresh(userID:hasCircle:)` is the
@@ -97,9 +109,31 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let kind: PushKind? = AppDelegate.receivedKind(remote: true, userInfo: userInfo)
         Task { @MainActor in
             if let kind { PushRegistrar.shared.remoteNotificationArrived(kind) }
+            // 2026-11-28: a woken app re-checks the clock and time zone too —
+            // every friend's post is a chance to notice a flight.
+            AppState.current?.refresh()
             WidgetBridge.reloadAllTimelines()
             completionHandler(.newData)
         }
+    }
+
+    // MARK: - Background refresh (2026-11-28)
+
+    static let refreshTaskID = "org.amacvoters.salahbuddymock.refresh"
+
+    static func scheduleBackgroundRefresh() {
+        let request = BGAppRefreshTaskRequest(identifier: refreshTaskID)
+        request.earliestBeginDate = Date().addingTimeInterval(2 * 3600)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    private static func handleBackgroundRefresh(_ task: BGTask) {
+        scheduleBackgroundRefresh()   // keep the chain going
+        let work = Task { @MainActor in
+            AppState.current?.refresh()
+            task.setTaskCompleted(success: true)
+        }
+        task.expirationHandler = { work.cancel() }
     }
 
     // MARK: - UNUserNotificationCenterDelegate

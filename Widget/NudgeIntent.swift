@@ -33,8 +33,8 @@ import WidgetKit
 ///    (`NudgeRequest.landed`).
 /// 3. **It spends `waiting[]` verbatim.** That list is already the NUDGE list
 ///    rather than "everyone who has not posted" — it carries the Today screen's
-///    gate (`WidgetSnapshotBuilder.nudgesAllowed`: window open, thirty minutes
-///    in, never the carry-over isha). Re-deciding who is late on this side is
+///    gate (`WidgetSnapshotBuilder.nudgesAllowed`: window open
+///    (`nudgeGrace` in), never the carry-over isha). Re-deciding who is late on this side is
 ///    two surfaces that can disagree about the same window.
 struct NudgeFriendIntent: AppIntent {
 

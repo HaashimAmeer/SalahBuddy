@@ -1,4 +1,5 @@
 import SwiftUI
+import ActivityKit
 import UserNotifications
 import UIKit
 import PhotosUI
@@ -568,6 +569,25 @@ struct SettingsView: View {
                     .foregroundStyle(Theme.inkMuted)
             }
 
+            // 2026-11-28: the home AREA switch. The first Home post asks once
+            // (HomeAreaPrompt); this is where you change your mind. Off also
+            // takes the area back off posts already sent.
+            Toggle(isOn: Binding(get: { state.settings.shareHomeArea == true },
+                                 set: { state.setShareHomeArea($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Show my home area to my circle")
+                        .font(Theme.sans(15, .semibold))
+                        .foregroundStyle(Theme.inkDeep)
+                    Text(state.settings.homeAreaName.map {
+                        "Friends see \"Home · \($0)\" — your neighbourhood, never your address."
+                    } ?? "Friends see your neighbourhood when you pray at home, never your address.")
+                        .font(Theme.sans(12.5, .semibold))
+                        .foregroundStyle(Theme.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .tint(Theme.green)
+
             Divider()
 
             Text("Today's times")
@@ -622,6 +642,31 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             sectionTitle("Reminders", symbol: "bell.fill", color: Theme.gold)
 
+            // 2026-11-28: the Lock Screen countdown, and its one caveat.
+            Toggle(isOn: subToggle(\.liveActivity)) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Lock Screen countdown")
+                        .font(Theme.sans(15, .semibold))
+                        .foregroundStyle(Theme.inkDeep)
+                    Text(liveActivityNote)
+                        .font(Theme.sans(12.5, .semibold))
+                        .foregroundStyle(Theme.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .tint(Theme.green)
+            if state.settings.liveActivity && !ActivityAuthorizationInfo().areActivitiesEnabled {
+                Button { openSystemSettings() } label: {
+                    Label("Live Activities are off for SalahBuddy in iOS Settings — tap to fix",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(Theme.sans(13, .bold))
+                        .foregroundStyle(Theme.amber)
+                        .multilineTextAlignment(.leading)
+                }
+                .buttonStyle(.pressable)
+            }
+            Divider()
+
             Toggle(isOn: notificationsBinding) {
                 Text("Notifications")
                     .font(Theme.sans(15, .semibold))
@@ -649,7 +694,12 @@ struct SettingsView: View {
                 // would kind of defeat the purpose.
                 Divider()
                 notifOption(title: "When a prayer comes in",
-                            subtitle: "The moment each window opens",
+                            subtitle: NotificationManager.liveActivityReplacesStart(
+                                settingOn: state.settings.liveActivity,
+                                systemAllows: ActivityAuthorizationInfo().areActivitiesEnabled,
+                                signedIn: CircleService.sessionUserID() != nil)
+                                ? "Covered by the Lock Screen countdown"
+                                : "The moment each window opens",
                             isOn: subToggle(\.notifyPrayerStart))
                 notifOption(title: "Last call",
                             subtitle: "30 minutes before a window closes",
@@ -672,6 +722,17 @@ struct SettingsView: View {
         .padding(18)
         .frame(maxWidth: .infinity)
         .cardStyle()
+    }
+
+    /// What the countdown does — and the caveat: while it can reach you, it
+    /// takes the place of the "prayer comes in" notification, never both.
+    private var liveActivityNote: String {
+        guard state.settings.liveActivity else {
+            return "Shows each prayer's time left on your Lock Screen. Off — you'll get the regular notification instead."
+        }
+        return CircleService.sessionUserID() != nil
+            ? "Shows each prayer's time left on your Lock Screen, even with the app closed. It replaces the \"prayer comes in\" notification, so you won't get both."
+            : "Shows each prayer's time left on your Lock Screen while you use the app. Sign in to have it appear with the app closed."
     }
 
     /// One notification sub-option, on its own surface.

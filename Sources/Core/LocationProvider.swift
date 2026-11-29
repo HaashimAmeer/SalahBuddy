@@ -9,6 +9,11 @@ final class LocationProvider: NSObject, ObservableObject, CLLocationManagerDeleg
 
     @Published private(set) var deviceCoordinate: CLLocationCoordinate2D?
     @Published private(set) var placeName: String?
+    /// 2026-11-28: the NEIGHBOURHOOD here ("Capitol Hill", "Education Hill"),
+    /// falling back to the city where Apple has no neighbourhood name. What an
+    /// On-the-go post is labelled with; `placeName` stays the city, which is
+    /// what "prayer times for Seattle" wants.
+    @Published private(set) var neighborhoodName: String?
     @Published private(set) var authorizationStatus: CLAuthorizationStatus = .notDetermined
 
     /// True when we actually have a device fix to use.
@@ -24,6 +29,22 @@ final class LocationProvider: NSObject, ObservableObject, CLLocationManagerDeleg
     private var lastFixUptime: TimeInterval?
     private var consecutiveFailures = 0
     private var retryWork: DispatchWorkItem?
+
+    /// Neighbourhood first, then city — Apple's own place names, the ones Maps
+    /// shows.
+    static func areaName(of mark: CLPlacemark?) -> String? {
+        let n = mark?.subLocality?.trimmingCharacters(in: .whitespaces)
+        if let n, !n.isEmpty { return n }
+        return mark?.locality
+    }
+
+    /// The neighbourhood of an arbitrary point (a home square's centre).
+    /// Its own geocoder, so it never cancels the one tracking the device.
+    static func areaName(latitude: Double, longitude: Double) async -> String? {
+        let marks = try? await CLGeocoder().reverseGeocodeLocation(
+            CLLocation(latitude: latitude, longitude: longitude))
+        return areaName(of: marks?.first)
+    }
 
     override init() {
         super.init()
@@ -110,8 +131,10 @@ final class LocationProvider: NSObject, ObservableObject, CLLocationManagerDeleg
         onUpdate?()
         geocoder.reverseGeocodeLocation(loc) { [weak self] placemarks, _ in
             DispatchQueue.main.async {
-                if let name = placemarks?.first?.locality ?? placemarks?.first?.name {
+                let mark = placemarks?.first
+                if let name = mark?.locality ?? mark?.name {
                     self?.placeName = name
+                    self?.neighborhoodName = Self.areaName(of: mark) ?? name
                     self?.onUpdate?()
                 }
             }

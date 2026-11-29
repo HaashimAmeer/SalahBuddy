@@ -452,21 +452,14 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(built.window?.prayer, .asr)
     }
 
-    /// SPEC v3.6's rule, which the Today screen has always applied
-    /// (`TodayBlocks.nudgeEligible`): praying five minutes into Asr is not
-    /// late. The home screen offers the same nudges or it offers wrong ones.
-    func testTheFirstHalfHourOfAWindowHasNoNudgeTargets() {
+    /// 2026-11-28: nudges open with the window — no half-hour wait.
+    func testNudgeTargetsAppearAsSoonAsTheWindowOpens() {
         let day = fixedDay()
         let window = day.schedule.window(for: .asr)!
 
-        let early = realFixture(now: window.start.addingTimeInterval(29 * 60))
-        XCTAssertTrue(early.circle.waiting.isEmpty)
-        // Mina, who posted five minutes in, is on the tile the whole time —
-        // the gate is about who is LATE, not about what the window shows.
-        XCTAssertEqual(early.circle.prayedCount, 1)
-
-        let onTheGrace = realFixture(now: window.start.addingTimeInterval(30 * 60))
-        XCTAssertEqual(onTheGrace.circle.waiting.map { $0.name }, ["Harun", "Zayd"])
+        let opening = realFixture(now: window.start.addingTimeInterval(60))
+        let names = Set(opening.circle.waiting.map { $0.name })
+        XCTAssertTrue(names.isSuperset(of: ["Harun", "Zayd"]), "\(names)")
     }
 
     /// Between midnight and fajr the live window is yesterday's isha, and the
@@ -487,15 +480,14 @@ final class WidgetSnapshotTests: XCTestCase {
         let day = fixedDay()
         let window = day.schedule.window(for: .asr)!
         let grace: TimeInterval = WidgetSnapshotBuilder.nudgeGrace
-        XCTAssertEqual(grace, 30 * 60)
+        XCTAssertEqual(grace, 0, "nudges open with the window (2026-11-28)")
 
         func allowed(_ offset: TimeInterval, carryOver: Bool = false) -> Bool {
             WidgetSnapshotBuilder.nudgesAllowed(window: window, isCarryOver: carryOver,
                                                 now: window.start.addingTimeInterval(offset))
         }
         XCTAssertFalse(allowed(-1))                       // not open
-        XCTAssertFalse(allowed(0))                        // open, nobody is late yet
-        XCTAssertFalse(allowed(grace - 1))
+        XCTAssertTrue(allowed(0))                         // open: nudge away
         XCTAssertTrue(allowed(grace))
         XCTAssertTrue(allowed(window.end.timeIntervalSince(window.start) - 1))
         XCTAssertFalse(allowed(window.end.timeIntervalSince(window.start)))   // closed

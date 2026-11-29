@@ -52,13 +52,14 @@ enum WidgetSnapshotBuilder {
     // MARK: - Who can be nudged (SPEC-V5 §3/§4)
 
     /// How long a window has to have been open before the people still in it
-    /// count as outstanding.
-    ///
-    /// v3.6's rule, and it lives here so the home screen and the Today screen
+    /// can be nudged. It lives here so the home screen and the Today screen
     /// cannot offer different nudges: `CircleFeed.nudgeAllowed` calls this
-    /// same number. Praying five minutes into Asr is not late, and a push that
-    /// says otherwise is the fastest way to make somebody delete a widget.
-    static let nudgeGrace: TimeInterval = 30 * 60
+    /// same number.
+    ///
+    /// ZERO since 2026-11-28 (was v3.6's 30 minutes): a nudge is a friend's
+    /// choice, and hiding the button for half an hour read as "there is no
+    /// nudge". Kept as a constant so it can come back without re-plumbing.
+    static let nudgeGrace: TimeInterval = 0
 
     /// Whether this window's still-empty friends are nudge targets YET.
     ///
@@ -72,7 +73,7 @@ enum WidgetSnapshotBuilder {
     ///    has to say "Dhuhr, opens 1:00 PM". Naming three people as outstanding
     ///    for a prayer whose time has not come in is a different claim, and a
     ///    wrong one.
-    /// 2. **Thirty minutes in** (`nudgeGrace`).
+    /// 2. **`nudgeGrace` in** (zero today: as soon as the window opens).
     /// 3. **Not the carry-over isha.** Between midnight and fajr the live
     ///    window belongs to yesterday; the app refuses to nudge there
     ///    (`!block.isYesterdayIsha`) and so does this — 1 AM is nobody's
@@ -241,7 +242,8 @@ enum WidgetSnapshotBuilder {
                      photoPaths: [String: String] = [:],
                      nudgedMemberIDs: Set<String> = [],
                      hiddenPhotoPaths: Set<String> = [],
-                     photoStyle: WidgetPhotoStyle = .photos) -> WidgetSnapshot {
+                     photoStyle: WidgetPhotoStyle = .photos,
+                     combinedWith: Prayer? = nil) -> WidgetSnapshot {
 
         // The posts, their order and their cap are `orderedPosts`' answer, so
         // that the app can ask the same question when it decides which photos
@@ -254,6 +256,7 @@ enum WidgetSnapshotBuilder {
         var waiting: [WidgetSnapshot.Waiting] = []
         var prayedCount: Int = 0
         var youLogged: Bool = false
+        var youResting: Bool = false
         let canNudge: Bool = nudgesAllowed(window: window?.window,
                                            isCarryOver: isCarryOverWindow,
                                            now: writtenAt)
@@ -282,20 +285,25 @@ enum WidgetSnapshotBuilder {
                     name: displayName(member),
                     emoji: member.emoji,
                     nudgedThisWindow: nudgedMemberIDs.contains(member.id)))
-            case .missed, .excused:
+            case .excused:
+                youResting = youResting || member.isYou
+                continue
+            case .missed:
                 continue
             }
         }
 
         let shape: WidgetSnapshot.Window? = window.map {
             WidgetSnapshot.Window(prayer: $0.window.prayer, dayKey: $0.dayKey,
-                                  opensAt: $0.window.start, endsAt: $0.window.end)
+                                  opensAt: $0.window.start, endsAt: $0.window.end,
+                                  combinedWith: combinedWith)
         }
         return WidgetSnapshot(
             writtenAt: writtenAt,
             mode: mode,
             window: shape,
-            you: WidgetSnapshot.You(logged: youLogged, streak: streak),
+            you: WidgetSnapshot.You(logged: youLogged, streak: streak,
+                                    resting: youResting ? true : nil),
             circle: WidgetSnapshot.Circle(prayedCount: prayedCount,
                                           memberCount: entries.count,
                                           posts: posts,

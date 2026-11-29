@@ -56,6 +56,21 @@ struct HomeView: View {
         .fullScreenCover(item: $cameraTarget) { target in
             CameraFlowSheet(target: target)
         }
+        // The Live Activity's Post button: open the camera for that prayer if
+        // its window is open and it isn't logged yet; otherwise just Today.
+        .onChange(of: state.pendingPostPrayer) { _, prayer in
+            guard let prayer else { return }
+            state.pendingPostPrayer = nil
+            guard let page = state.todayPages(now: now).first(where: {
+                ($0.prayer == prayer || $0.combinedWith == prayer)
+                    && ($0.start ?? .distantPast) <= now && now < $0.end
+            }) else { return }
+            if case .open = state.pageStatus(page, now: now) {
+                cameraTarget = CameraTarget(prayer: page.prayer, dayKey: page.dayKey,
+                                            windowEnd: page.end, inWindowAtOpen: true,
+                                            combinedLead: page.combinedWith != nil ? page.prayer : nil)
+            }
+        }
     }
 }
 

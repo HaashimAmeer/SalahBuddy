@@ -346,12 +346,19 @@ export function buildLiveActivityPayload(opts: {
   dismissalSeconds?: number;
   relevanceScore?: number;
   data?: Record<string, unknown>;
+  /// 2026-11-28: a push-to-START from the per-minute job carries one — it is
+  /// the "it's time" moment, with no other banner for it from the server.
+  /// Ignored on update/end.
+  alert?: { title: string; body: string };
 }): Record<string, unknown> {
   const aps: Record<string, unknown> = {
     timestamp: Math.floor(opts.timestampSeconds),
     event: opts.event,
     "content-state": opts.contentState,
   };
+  if (opts.event === "start" && opts.alert) {
+    aps.alert = { title: opts.alert.title, body: opts.alert.body };
+  }
   if (opts.event === "start") {
     // Apple refuses a start with no attributes, and there is no sensible
     // default: the attributes ARE which prayer window this activity is about.

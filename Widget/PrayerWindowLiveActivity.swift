@@ -27,50 +27,100 @@ struct PrayerWindowLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: PrayerWindowAttributes.self) { context in
             LockScreenActivityView(attributes: context.attributes,
-                                   state: context.state)
+                                   state: context.state,
+                                   isStale: context.isStale)
                 .activityBackgroundTint(WidgetTheme.ground)
                 .activitySystemActionForegroundColor(WidgetTheme.ink)
+                .widgetURL(postURL(context.attributes))
         } dynamicIsland: { context in
-            DynamicIsland {
+            let tier = ActivityTier(attributes: context.attributes, state: context.state,
+                                    isStale: context.isStale)
+            return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label {
-                        Text(ActivityCopy.title(context.attributes))
-                            .font(Theme.sans(15, .bold))
-                            .foregroundStyle(WidgetTheme.ink)
-                    } icon: {
+                    HStack(spacing: 6) {
                         Text(context.attributes.prayer?.emoji ?? "🕌")
+                        Text(ActivityCopy.title(context.attributes))
+                            .font(Theme.sans(16, .bold))
+                            .foregroundStyle(WidgetTheme.ink)
                     }
+                    .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    CountdownText(endsAt: context.attributes.endsAtDate)
-                        .font(Theme.sans(15, .semibold))
-                        .foregroundStyle(WidgetTheme.inkMuted)
+                    if let current = tier.current, !context.state.youLogged {
+                        Text("+\(current.xp) XP")
+                            .font(Theme.sans(16, .heavy))
+                            .foregroundStyle(WidgetTheme.tier(current))
+                            .padding(.trailing, 4)
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(ActivityCopy.count(context.state))
-                            .font(Theme.sans(14, .semibold))
-                            .foregroundStyle(WidgetTheme.ink)
-                        if !context.state.isSolo {
-                            CountTrack(progress: context.state.progress)
+                    VStack(alignment: .leading, spacing: 8) {
+                        TierTrack(attributes: context.attributes, tier: tier)
+                        HStack {
+                            Text(ActivityCopy.count(context.state))
+                                .font(Theme.sans(13, .semibold))
+                                .foregroundStyle(WidgetTheme.inkMuted)
+                            Spacer()
+                            if !context.state.youLogged { PostButton(attributes: context.attributes) }
                         }
-                        FaceStrip(faces: context.state.faces)
                     }
+                    .padding(.horizontal, 4)
                 }
             } compactLeading: {
                 Text(context.attributes.prayer?.emoji ?? "🕌")
             } compactTrailing: {
-                // The compact trailing slot is a few points wide, so it gets
-                // the one number that changes: how much of the circle is in.
-                Text(ActivityCopy.compactCount(context.state))
-                    .font(Theme.sans(13, .semibold))
-                    .foregroundStyle(WidgetTheme.accent)
+                // The one number that matters at a glance: what praying now is
+                // worth. A tick once you have.
+                if context.state.youLogged {
+                    Text("✓").font(Theme.sans(13, .heavy)).foregroundStyle(WidgetTheme.accent)
+                } else if let current = tier.current {
+                    Text("+\(current.xp)")
+                        .font(Theme.sans(13, .heavy))
+                        .foregroundStyle(WidgetTheme.tier(current))
+                } else {
+                    Text(ActivityCopy.compactCount(context.state))
+                        .font(Theme.sans(13, .semibold))
+                        .foregroundStyle(WidgetTheme.accent)
+                }
             } minimal: {
                 Text(context.attributes.prayer?.emoji ?? "🕌")
             }
             .keylineTint(WidgetTheme.accent)
+            .widgetURL(postURL(context.attributes))
         }
     }
+
+    private func postURL(_ a: PrayerWindowAttributes) -> URL? {
+        URL(string: "salahbuddy://post?prayer=\(a.prayerRaw)")
+    }
+}
+
+// MARK: - Tier
+
+/// Which XP tier the card names. Taken from the content's own `updatedAt`
+/// (the moment it was drawn), never `Date()` — a Live Activity is not
+/// re-rendered on a clock, so the honest instant is the one it was made at.
+/// Its `staleDate` is the next boundary, and a stale card stops naming a tier.
+struct ActivityTier {
+    static let stages: [LogTier] = [.onTime, .prayed, .lastCall, .closeCall]
+    let quarter: Int
+    let boundary: Date?
+    let isStale: Bool
+
+    init(attributes: PrayerWindowAttributes, state: PrayerWindowAttributes.ContentState,
+         isStale: Bool) {
+        let opens = Date(timeIntervalSince1970: attributes.opensAt)
+        let ends = attributes.endsAtDate
+        let drawn = Date(timeIntervalSince1970: state.updatedAt)
+        let span = ends.timeIntervalSince(opens)
+        let q = span > 0 ? min(3, max(0, Int(drawn.timeIntervalSince(opens) / span * 4))) : 3
+        quarter = q
+        boundary = span > 0 ? opens.addingTimeInterval(span * Double(q + 1) / 4) : nil
+        self.isStale = isStale
+    }
+
+    var current: LogTier? { isStale ? nil : Self.stages[quarter] }
+    var next: LogTier? { quarter < 3 ? Self.stages[quarter + 1] : nil }
 }
 
 // MARK: - Copy
@@ -80,15 +130,15 @@ struct PrayerWindowLiveActivity: Widget {
 enum ActivityCopy {
 
     static func title(_ attributes: PrayerWindowAttributes) -> String {
-        attributes.prayer?.displayName ?? "Prayer"
+        let name = attributes.prayer?.displayName ?? "Prayer"
+        // Travel mode: one card for the pair.
+        guard let raw = attributes.combinedWithRaw, let partner = Prayer(rawValue: raw) else { return name }
+        return "\(name) + \(partner.displayName)"
     }
 
-    /// "3 of 5 prayed", or your own standing when there is nobody else — the
-    /// same sentence `CircleWidgetModel` builds for the tile, for the same
-    /// reason: "0 of 1 prayed" is a strange way to tell somebody they have not
-    /// prayed yet.
+    /// "1 of 3 prayed", or your own standing when there is nobody else.
     static func count(_ state: PrayerWindowAttributes.ContentState) -> String {
-        if state.isSolo { return state.youLogged ? "Prayed" : "Not yet" }
+        if state.isSolo { return state.youLogged ? "Prayed" : "Just you" }
         return "\(state.prayedCount) of \(state.memberCount) prayed"
     }
 
@@ -96,123 +146,268 @@ enum ActivityCopy {
         state.isSolo ? (state.youLogged ? "✓" : "–")
                      : "\(state.prayedCount)/\(state.memberCount)"
     }
+
+    static func clock(_ date: Date) -> String {
+        date.formatted(date: .omitted, time: .shortened)
+    }
 }
 
 // MARK: - Lock Screen
 
-/// The Lock Screen presentation.
+/// The Lock Screen card (2026-11-28 redesign) — taller, and about the one
+/// question it exists to answer: what is praying NOW worth, and until when.
 ///
-/// Built to hold the space a Live Activity is given rather than to be small in
-/// it: the surface a person glances at from across a room should read in one
-/// look, the way a ride-hailing ETA or a streak reminder does. Three bands —
-/// who and how long, the window draining, and where the circle stands.
+///   🌙 Isha                                  closes 6:01 AM
+///   +30 XP   On time · until 8:28 PM                 then +20
+///   [████████|········|········|········]   (fills live)
+///    +30      +20      +15      +12
+///   😀 🧢 🌸   1 of 3 prayed                     [📷 Post]
 ///
-/// **The countdown is the hero.** It is the only number that matters at a
-/// glance, so it gets the size, and `Text(timerInterval:)` keeps it ticking
-/// while the process sleeps (§4: no self-driven timers).
-///
-/// **The bar is system-driven too.** `ProgressView(timerInterval:)` empties
-/// itself over the window with no content-state updates at all — so between
-/// pushes the surface is still alive, which is the difference between this and
-/// a card that freezes the moment a friend last prayed. It is drawn for a solo
-/// person as well; the old layout hid the track whenever there was no circle,
-/// which is exactly how a solo Lock Screen ended up as three short lines.
+/// The bar is `ProgressView(timerInterval:)`, drawn by the SYSTEM, so it keeps
+/// filling with the app asleep — it is the part that is always true. The XP
+/// line is true until its boundary, which is the content's `staleDate`; a
+/// stale card swaps it for "Pray before 6:01 AM" rather than promise +30 at
+/// +15. Once you've posted it says so and dismisses itself.
 private struct LockScreenActivityView: View {
     let attributes: PrayerWindowAttributes
     let state: PrayerWindowAttributes.ContentState
+    let isStale: Bool
 
+    private var tier: ActivityTier { ActivityTier(attributes: attributes, state: state, isStale: isStale) }
+
+    // 2026-11-28, second pass: three rows, one job each — which prayer (and
+    // the one action), how urgent, who's already prayed. The tier ladder and
+    // "Getting late" said the same thing as "+15 XP" three times.
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 12) {
             header
-            countdownRow
-            if let span: ClosedRange<Date> = attributes.span {
-                ProgressView(timerInterval: span, countsDown: true) {
-                    EmptyView()
-                } currentValueLabel: {
-                    EmptyView()
-                }
-                .progressViewStyle(.linear)
-                .tint(WidgetTheme.accent)
-                .frame(height: 4)
+            if state.youLogged {
+                // Just the moment — the circle line would name you.
+                posted
+            } else {
+                hero
+                DrainBar(attributes: attributes, tier: tier)
+                footer
             }
-            footer
         }
-        .padding(.horizontal, 4)
-        // The Lock Screen gives this presentation a BUDGET (~160pt), and a view
-        // that exceeds it is not scaled to fit — it is pushed up under the
-        // status bar, where it collides with the clock and the battery. Seen on
-        // device with the first cut of this layout: an Isha window is five and
-        // a half hours, so the countdown reads "5:42:53" rather than the
-        // "31:39" the design was drawn against, and the whole card grew.
-        .frame(maxHeight: 108, alignment: .top)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 18)
+        .frame(maxHeight: 160, alignment: .top)
     }
 
-    /// Prayer name at title weight, and the standing as a filled chip on the
-    /// right — a chip rather than a third line of text because it is the one
-    /// thing that CHANGES as the circle prays, and it should catch the eye.
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
+        HStack(alignment: .center, spacing: 8) {
             Text(attributes.prayer?.emoji ?? "🕌")
-                .font(.system(size: 17))
+                .font(.system(size: 18))
+            // What and until when, together; the action on the right.
             Text(ActivityCopy.title(attributes))
                 .font(Theme.sans(19, .bold))
                 .foregroundStyle(WidgetTheme.ink)
+            // In the last stretch the hero already says "Closes in …".
+            if !(tier.quarter == 3 && tier.current != nil) || state.youLogged {
+                Text("· closes \(ActivityCopy.clock(attributes.endsAtDate))")
+                    .font(Theme.sans(14, .semibold))
+                    .foregroundStyle(WidgetTheme.inkMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
             Spacer(minLength: 6)
-            StandingChip(state: state)
+            if !state.youLogged { PostButton(attributes: attributes) }
         }
     }
 
-    /// The hero: how long is left — "29 minutes", "5 hours, 41 minutes".
-    ///
-    /// Minute precision (see `CountdownText`), so it re-renders once a minute
-    /// and its scale factor cannot make it visibly resize every second, which
-    /// is what the old seconds timer did on device.
-    private var countdownRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            CountdownText(endsAt: attributes.endsAtDate)
-                .font(Theme.sans(26, .bold))
-                .foregroundStyle(WidgetTheme.ink)
-                .monospacedDigit()
+    /// "+15 XP for 4 min" — the minutes count down on their own (a system
+    /// timer). Past the boundary the content is stale and says the plain
+    /// truth instead of a figure that has already dropped.
+    @ViewBuilder
+    private var hero: some View {
+        if let current = tier.current, let boundary = tier.boundary, boundary > Date() {
+            // Early on, the XP countdown is the reason to pray NOW. In the last
+            // stretch the XP no longer drops — the next thing that happens is
+            // the prayer closing — so the deadline leads (2026-11-28).
+            if tier.quarter == 3 {
+                // Last stretch: same shape as "+15 XP for 4 min", but what runs
+                // out is the prayer itself. Countdown last — iOS reserves room
+                // for a live timer to grow, so nothing may follow it.
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("+\(current.xp) XP")
+                        .font(Theme.sans(26, .heavy))
+                        .foregroundStyle(WidgetTheme.tier(current))
+                    Text("closes in")
+                        .font(Theme.sans(15, .semibold))
+                        .foregroundStyle(WidgetTheme.inkMuted)
+                    Text(boundary, style: .relative)
+                        .font(Theme.sans(15, .bold))
+                        .foregroundStyle(WidgetTheme.ink)
+                        .monospacedDigit()
+                    Spacer(minLength: 0)
+                }
                 .lineLimit(1)
-            Text("left")
-                .font(Theme.sans(13, .semibold))
-                .foregroundStyle(WidgetTheme.inkMuted)
-            Spacer(minLength: 0)
+            } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("+\(current.xp) XP")
+                    .font(Theme.sans(26, .heavy))
+                    .foregroundStyle(WidgetTheme.tier(current))
+                Text("for")
+                    .font(Theme.sans(15, .semibold))
+                    .foregroundStyle(WidgetTheme.inkMuted)
+                Text(boundary, style: .relative)
+                    .font(Theme.sans(15, .bold))
+                    .foregroundStyle(WidgetTheme.ink)
+                    .monospacedDigit()
+                Spacer(minLength: 0)
+            }
+            .lineLimit(1)
+            }
+        } else {
+            Text("Pray before \(ActivityCopy.clock(attributes.endsAtDate))")
+                .font(Theme.sans(22, .heavy))
+                .foregroundStyle(WidgetTheme.ink)
         }
     }
 
-    /// Who has prayed, or — when there is nobody else — the closing time, so
-    /// the band is never empty.
+    private var posted: some View {
+        HStack(spacing: 10) {
+            Text("✓")
+                .font(Theme.sans(20, .heavy))
+                .foregroundStyle(WidgetTheme.ground)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(WidgetTheme.accent))
+            Text("Posted, alhamdulillah")
+                .font(Theme.sans(20, .heavy))
+                .foregroundStyle(WidgetTheme.ink)
+        }
+    }
+
+    /// Who's already prayed, then when the window closes.
     private var footer: some View {
         HStack(spacing: 8) {
-            if state.faces.isEmpty {
-                Text("Closes \(attributes.endsAtDate.formatted(date: .omitted, time: .shortened))")
-                    .font(Theme.sans(13, .semibold))
-                    .foregroundStyle(WidgetTheme.inkMuted)
-            } else {
-                FaceStack(faces: state.faces, youLogged: state.youLogged)
+            if !state.faces.isEmpty {
+                HStack(spacing: -5) {
+                    ForEach(Array(state.faces.prefix(3).enumerated()), id: \.offset) { _, face in
+                        Text(face.emoji)
+                            .font(.system(size: 13))
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(WidgetTheme.accentSoft))
+                            .overlay(Circle().strokeBorder(WidgetTheme.ground, lineWidth: 1.5))
+                    }
+                }
             }
+            Text(footerLine)
+                .font(Theme.sans(13, .semibold))
+                .foregroundStyle(WidgetTheme.inkMuted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             Spacer(minLength: 0)
+        }
+    }
+
+    /// Only the circle down here — the close time lives with the title.
+    private var footerLine: String {
+        guard let first = state.faces.first else {
+            return state.isSolo ? "Just you this time" : "No one's prayed yet"
+        }
+        // Names while they fit in a glance; past two, the count says more
+        // ("7 of 10") than whoever happened to post first.
+        let friendsPrayed = state.prayedCount - (state.youLogged ? 1 : 0)
+        switch friendsPrayed {
+        case ...1: return "\(first.name) prayed"
+        case 2 where state.faces.count >= 2: return "\(first.name) and \(state.faces[1].name) prayed"
+        default: return "\(friendsPrayed) of \(max(1, state.memberCount - 1)) prayed"
         }
     }
 }
 
-/// "3 of 5 prayed" / "Not yet", as a filled pill.
-private struct StandingChip: View {
-    let state: PrayerWindowAttributes.ContentState
+/// One bar, one meaning (2026-11-28): how much time is left at the XP named
+/// right above it — "+15 XP for 4 min" drains this from full to empty. No
+/// ticks: four unlabelled blocks read as nothing at a glance. A stale card
+/// (the stretch ended, nothing refreshed it) drains over the whole window
+/// instead, under "Pray before …". System-driven either way, so it keeps
+/// moving with the app asleep.
+private struct DrainBar: View {
+    let attributes: PrayerWindowAttributes
+    let tier: ActivityTier
 
-    private var isDone: Bool { state.isSolo ? state.youLogged : state.prayedCount > 0 }
+    private var interval: ClosedRange<Date>? {
+        if tier.current != nil, let end = tier.boundary {
+            let opens = Date(timeIntervalSince1970: attributes.opensAt)
+            let span = attributes.endsAtDate.timeIntervalSince(opens)
+            let start = opens.addingTimeInterval(span * Double(tier.quarter) / 4)
+            if start < end { return start...end }
+        }
+        return attributes.span
+    }
 
     var body: some View {
-        Text(ActivityCopy.count(state))
-            .font(Theme.sans(14, .bold))
-            .foregroundStyle(isDone ? WidgetTheme.ground : WidgetTheme.ink)
-            .lineLimit(1)
-            .minimumScaleFactor(0.75)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5)
-            .background(isDone ? WidgetTheme.accent : WidgetTheme.accentSoft,
-                        in: Capsule(style: .continuous))
+        if let interval {
+            ProgressView(timerInterval: interval, countsDown: true) {
+                EmptyView()
+            } currentValueLabel: {
+                EmptyView()
+            }
+            .progressViewStyle(.linear)
+            .tint(tier.current.map { WidgetTheme.tier($0) } ?? WidgetTheme.accent)
+            .frame(height: 6)
+        }
+    }
+}
+
+/// The four XP stages as one track that FILLS LIVE across the window, with
+/// the stage values under it and the current one emphasised.
+private struct TierTrack: View {
+    let attributes: PrayerWindowAttributes
+    let tier: ActivityTier
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ZStack {
+                if let span = attributes.span {
+                    ProgressView(timerInterval: span, countsDown: false) {
+                        EmptyView()
+                    } currentValueLabel: {
+                        EmptyView()
+                    }
+                    .progressViewStyle(.linear)
+                    .tint(WidgetTheme.accent)
+                }
+                // Quarter ticks over the bar.
+                GeometryReader { geo in
+                    ForEach(1..<4, id: \.self) { i in
+                        Rectangle()
+                            .fill(WidgetTheme.ground)
+                            .frame(width: 2, height: 10)
+                            .position(x: geo.size.width * CGFloat(i) / 4, y: geo.size.height / 2)
+                    }
+                }
+            }
+            .frame(height: 8)
+            HStack(spacing: 0) {
+                ForEach(Array(ActivityTier.stages.enumerated()), id: \.offset) { i, stage in
+                    Text("+\(stage.xp)")
+                        .font(Theme.sans(11, i == tier.quarter && !tier.isStale ? .heavy : .semibold))
+                        .foregroundStyle(i == tier.quarter && !tier.isStale
+                                         ? WidgetTheme.tier(stage) : WidgetTheme.inkMuted)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        }
+    }
+}
+
+/// Opens the app straight to the camera for this prayer.
+private struct PostButton: View {
+    let attributes: PrayerWindowAttributes
+    var body: some View {
+        if let url = URL(string: "salahbuddy://post?prayer=\(attributes.prayerRaw)") {
+            Link(destination: url) {
+                Label("Post", systemImage: "camera.fill")
+                    .font(Theme.sans(13, .bold))
+                    .foregroundStyle(WidgetTheme.ground)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(WidgetTheme.accent))
+            }
+        }
     }
 }
 

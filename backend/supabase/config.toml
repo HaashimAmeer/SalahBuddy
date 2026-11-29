@@ -25,3 +25,8 @@ verify_jwt = true
 # retention there is no developer-triggered mode: enumerating every account in
 # the project is not a shape a user session should be able to ask for.
 verify_jwt = true
+
+[functions.live-start]
+# Live Activity push-to-start, every minute from pg_cron (only when somebody
+# is due). Service-role only, checked again inside the function.
+verify_jwt = true
