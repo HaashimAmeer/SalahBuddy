@@ -47,3 +47,61 @@ Deno.test("in travel mode the pair starts as one card", () => {
   assert.equal(aps.attributes.combinedWith, "asr");
   assert.equal(aps.alert.title, "Dhuhr + Asr has come in");
 });
+
+// 2026-11-29 — live-start runs with verify_jwt off, so its own check is the
+// only door: the database's token, or a service role bearer. Nothing else.
+import { FakeSupabase } from "./fake_supabase.ts";
+import { authorizeLiveStart } from "../../supabase/functions/live-start/handlers.ts";
+import { bearerToken, isServiceRoleToken } from "../../supabase/functions/_shared/auth.ts";
+import { HttpError } from "../../supabase/functions/_shared/http.ts";
+
+const SERVICE = "service-role-key-for-tests";
+
+async function attempt(headers: Record<string, string>, tokenOk: boolean | null) {
+  const db = new FakeSupabase({});
+  if (tokenOk !== null) db.rpcResults.set("live_start_token_ok", { data: tokenOk, error: null });
+  try {
+    await authorizeLiveStart(new Headers(headers), db.asClient(), SERVICE,
+                             isServiceRoleToken, bearerToken);
+    return { ok: true as const, db };
+  } catch (err) {
+    assert.ok(err instanceof HttpError);
+    return { ok: false as const, status: (err as HttpError).status, db };
+  }
+}
+
+Deno.test("the job's token, vouched for by the database, gets in", async () => {
+  const r = await attempt({ "x-live-start-token": "abc" }, true);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.db.rpcCalls, [{ fn: "live_start_token_ok", args: { p_token: "abc" } }]);
+});
+
+Deno.test("a token the database does not recognise is refused", async () => {
+  const r = await attempt({ "x-live-start-token": "wrong" }, false);
+  assert.equal(r.ok, false);
+  assert.equal(r.ok === false && r.status, 403);
+});
+
+Deno.test("a failed token check is an error, never a pass", async () => {
+  const r = await attempt({ "x-live-start-token": "abc" }, null);
+  assert.equal(r.ok, false);
+  assert.equal(r.ok === false && r.status, 500);
+});
+
+Deno.test("a wrong token is not rescued by a service role bearer", async () => {
+  const r = await attempt({ "x-live-start-token": "wrong", Authorization: `Bearer ${SERVICE}` }, false);
+  assert.equal(r.ok, false);
+});
+
+Deno.test("the service role key still works by hand", async () => {
+  const r = await attempt({ Authorization: `Bearer ${SERVICE}` }, null);
+  assert.equal(r.ok, true);
+  assert.equal(r.db.rpcCalls.length, 0);
+});
+
+Deno.test("a user's JWT, or nothing at all, is refused", async () => {
+  const user = await attempt({ Authorization: "Bearer some.user.jwt" }, null);
+  assert.equal(user.ok === false && user.status, 403);
+  const none = await attempt({}, null);
+  assert.equal(none.ok === false && none.status, 401);
+});

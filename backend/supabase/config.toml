@@ -28,5 +28,7 @@ verify_jwt = true
 
 [functions.live-start]
 # Live Activity push-to-start, every minute from pg_cron (only when somebody
-# is due). Service-role only, checked again inside the function.
-verify_jwt = true
+# is due). verify_jwt is OFF since 2026-11-29: the job sends the database's
+# own token (x-live-start-token), which is not a JWT. The function checks it —
+# or a service role bearer — itself and refuses everything else.
+verify_jwt = false
