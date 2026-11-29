@@ -64,6 +64,7 @@ final class LiveActivityController {
     /// would keep re-registering a token for an activity that is gone.
     private var updateTokenTask: Task<Void, Never>?
     private var startTokenTask: Task<Void, Never>?
+    private var newActivitiesTask: Task<Void, Never>?
 
     /// The last plan this controller acted on. Nothing renders it; it is here
     /// so a developer card can, and so a test can see the decision without
@@ -97,11 +98,67 @@ final class LiveActivityController {
     /// SECOND activity for the same window — two countdowns on one Lock Screen,
     /// and the first one orphaned with a token the server still pushes to.
     func adoptRunningActivity() {
-        if activity == nil, let existing = Activity<PrayerWindowAttributes>.activities.first {
-            activity = existing
-            observeUpdateToken(of: existing)
-        }
+        reconcile()
         observePushToStartToken()
+        observeNewActivities()
+    }
+
+    /// 2026-11-29 — ONE card, always. Adopt the newest activity on the phone if
+    /// this process holds none (one the server pushed while the app slept), and
+    /// end every other one at once. Run before every plan, so whatever stacked
+    /// up while the app was not running is gone the moment it next runs.
+    private func reconcile() {
+        let all = Activity<PrayerWindowAttributes>.activities
+            .filter { $0.activityState == .active || $0.activityState == .stale }
+        if let held = activity, !all.contains(where: { $0.id == held.id }) {
+            // Swiped away or retired by iOS while we were not looking.
+            forget(held)
+        }
+        if activity == nil, let newest = all.last {
+            adopt(newest)
+        }
+        for stray in all where stray.id != activity?.id {
+            Task { await stray.end(nil, dismissalPolicy: .immediate) }
+        }
+    }
+
+    /// A push-to-start activity appearing while this process is alive. The
+    /// server only pushes one when it knows of no running card, so the newcomer
+    /// wins and anything older goes — never two on the Lock Screen.
+    private func observeNewActivities() {
+        guard newActivitiesTask == nil else { return }
+        newActivitiesTask = Task { [weak self] in
+            for await started in Activity<PrayerWindowAttributes>.activityUpdates {
+                guard let self else { return }
+                let previous: Task<Void, Never>? = self.effect
+                self.effect = Task { [weak self] in
+                    await previous?.value
+                    guard let self, self.activity?.id != started.id else { return }
+                    if self.activity != nil { await self.end(immediately: true) }
+                    self.adopt(started)
+                    self.reconcile()
+                }
+            }
+        }
+    }
+
+    private func adopt(_ existing: Activity<PrayerWindowAttributes>) {
+        activity = existing
+        observeUpdateToken(of: existing)
+    }
+
+    /// The card went away without us ending it (swiped, or iOS's own limit):
+    /// drop it and its address, so the server starts a fresh card next window
+    /// instead of moving one nobody can see.
+    private func forget(_ gone: Activity<PrayerWindowAttributes>) {
+        guard activity?.id == gone.id else { return }
+        activity = nil
+        updateTokenTask?.cancel()
+        updateTokenTask = nil
+        if let token: String = lastRegisteredUpdateToken {
+            lastRegisteredUpdateToken = nil
+            Task { await registrar.forgetLiveActivityToken(token) }
+        }
     }
 
     // MARK: - The one entry point
@@ -126,6 +183,7 @@ final class LiveActivityController {
         effect = Task { [weak self] in
             await previous?.value
             guard let self else { return }
+            self.reconcile()
             let running: LiveActivityPlanner.Running? = self.activity.map {
                 LiveActivityPlanner.Running(attributes: $0.attributes, state: $0.content.state)
             }
@@ -198,8 +256,19 @@ final class LiveActivityController {
 
     private func update(to state: PrayerWindowAttributes.ContentState) async {
         guard let activity else { return }
+        let before = activity.attributes.current(activity.content.state)
+        let after = activity.attributes.current(state)
         await activity.update(
-            ActivityContent(state: state, staleDate: Self.staleDate(activity.attributes, state)))
+            ActivityContent(state: state, staleDate: Self.staleDate(after, state)))
+        // Moved into the next window: the server's row has to follow, or a
+        // friend's Maghrib post would look for a Maghrib card and find an Asr
+        // one — and the every-minute job must not start a second card.
+        if !LiveActivityPlanner.isSameWindow(before, after) {
+            if let token = lastRegisteredUpdateToken {
+                await registerUpdateToken(token, activityID: activity.id, window: after)
+            }
+            UpcomingWindows.markStarted(dayKey: after.dayKey, prayer: after.prayerRaw)
+        }
     }
 
     /// The card names the current XP tier, so it goes stale when that drops.
@@ -262,28 +331,51 @@ final class LiveActivityController {
     /// fingerprint rather than this file trying to.
     private func observeUpdateToken(of activity: Activity<PrayerWindowAttributes>) {
         updateTokenTask?.cancel()
-        let attributes: PrayerWindowAttributes = activity.attributes
         let activityID: String = activity.id
         updateTokenTask = Task { [weak self] in
-            for await tokenData in activity.pushTokenUpdates {
-                guard let self else { return }
-                let token: String = PushRegistrar.hexToken(from: tokenData)
-                self.lastRegisteredUpdateToken = token
-                await self.registrar.registerLiveActivityToken(
-                    LiveActivityRegistration(
-                        token: token,
-                        kind: .update,
-                        activityID: activityID,
-                        dayKey: attributes.dayKey,
-                        prayer: attributes.prayer,
-                        endsAt: attributes.endsAtDate,
-                        environment: APNsEnvironment.current,
-                        // Read here rather than cached, exactly as
-                        // `writeDeviceRow` does: this is a moment the phone may
-                        // have moved, and the server filters on it.
-                        utcOffset: AppClock.utcOffsetSeconds))
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { @MainActor [weak self] in
+                    for await tokenData in activity.pushTokenUpdates {
+                        guard let self else { return }
+                        let token: String = PushRegistrar.hexToken(from: tokenData)
+                        self.lastRegisteredUpdateToken = token
+                        // The window the card is about NOW, which after a move
+                        // is not the one it was started for.
+                        let window = (self.activity?.id == activityID ? self.activity : activity)
+                            .map { $0.attributes.current($0.content.state) } ?? activity.attributes
+                        await self.registerUpdateToken(token, activityID: activityID, window: window)
+                    }
+                }
+                group.addTask { @MainActor [weak self] in
+                    for await state in activity.activityStateUpdates {
+                        guard let self else { return }
+                        if state == .dismissed || state == .ended {
+                            self.forget(activity)
+                            return
+                        }
+                    }
+                }
             }
         }
+    }
+
+    private func registerUpdateToken(_ token: String, activityID: String,
+                                     window: PrayerWindowAttributes) async {
+        await registrar.registerLiveActivityToken(
+            LiveActivityRegistration(
+                token: token,
+                kind: .update,
+                activityID: activityID,
+                dayKey: window.dayKey,
+                prayer: window.prayer,
+                endsAt: window.endsAtDate,
+                opensAt: window.opensAt > 0 ? Date(timeIntervalSince1970: window.opensAt) : nil,
+                combinedWith: window.combinedWithRaw.flatMap(Prayer.init(rawValue:)),
+                environment: APNsEnvironment.current,
+                // Read here rather than cached, exactly as `writeDeviceRow`
+                // does: this is a moment the phone may have moved, and the
+                // server filters on it.
+                utcOffset: AppClock.utcOffsetSeconds))
     }
 
     /// The app-wide push-to-start token (§6).

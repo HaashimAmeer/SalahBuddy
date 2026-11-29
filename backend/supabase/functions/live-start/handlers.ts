@@ -19,14 +19,20 @@ import {
   circleMemberIds,
   type Client,
   deleteLiveActivityToken,
+  type LiveActivityTokenRow,
   liveActivityTokensFor,
+  moveLiveActivityToken,
   postsInWindow,
   profilesFor,
 } from "../_shared/db.ts";
 import { HttpError } from "../_shared/http.ts";
 import {
+  buildLiveActivityMovePush,
+  buildLiveActivityPush,
+  buildLiveActivityContentState,
   buildLiveActivityStartPush,
   type LiveActivityFace,
+  planWindowOpening,
 } from "../_shared/liveactivity.ts";
 
 /// 2026-11-29: who may run a pass. The per-minute job sends the token the
@@ -67,6 +73,9 @@ export interface LiveStartResult {
   due: number;
   tokens: number;
   delivered: number;
+  /// 2026-11-29: cards moved into the new window, and old cards ended.
+  moved: number;
+  retired: number;
 }
 
 export async function runLiveStart(
@@ -79,18 +88,29 @@ export async function runLiveStart(
   });
   if (error) throw new HttpError(500, "claim_failed", error.message);
   const due = (data ?? []) as DueWindow[];
-  if (due.length === 0) return { ok: true, due: 0, tokens: 0, delivered: 0 };
+  if (due.length === 0) {
+    return { ok: true, due: 0, tokens: 0, delivered: 0, moved: 0, retired: 0 };
+  }
 
-  const tokens = (await liveActivityTokensFor(admin, due.map((d) => d.user_id)))
-    .filter((row) => row.kind === "start");
+  const tokens = await liveActivityTokensFor(admin, due.map((d) => d.user_id));
   let delivered = 0;
+  let moved = 0;
+  let retired = 0;
   const nowSeconds = Math.floor(now / 1000);
 
   for (const window of due) {
     const mine = tokens.filter((row) => row.user_id === window.user_id);
     if (mine.length === 0) continue;
+    // ONE card (2026-11-29): move the card already there into this window;
+    // end the ones too old to move; push a new card only if none was moved.
+    const posted = await postedWindows(admin, window.user_id, mine);
+    const plan = planWindowOpening(
+      mine,
+      now,
+      (row) => posted.has(`${row.day_key}|${row.prayer}`),
+    );
     const circle = await circleState(admin, window);
-    const push = buildLiveActivityStartPush({
+    const opening = {
       prayer: window.prayer,
       dayKey: window.day_key,
       opensAtSeconds: Math.floor(Date.parse(window.opens_at) / 1000),
@@ -98,26 +118,78 @@ export async function runLiveStart(
       nowSeconds,
       combinedWith: window.combined_with ?? null,
       ...circle,
-    });
-    const summary = await deliverToDevices(
-      mine.map((row) => ({
-        user_id: row.user_id,
-        apns_token: row.token,
-        environment: row.environment,
-        utc_offset: row.utc_offset,
-      })),
-      push.payload,
-      {
-        pushType: APNS_LIVE_ACTIVITY_PUSH_TYPE,
-        priority: APNS_LIVE_ACTIVITY_PRIORITY,
-        // A start is worth nothing once the window is over.
-        expiration: Math.floor(Date.parse(window.ends_at) / 1000),
-        onUnregistered: (token) => deleteLiveActivityToken(admin, token),
-      },
-    );
-    delivered += summary.delivered;
+    };
+    const expiration = Math.floor(Date.parse(window.ends_at) / 1000);
+    const send = (rows: LiveActivityTokenRow[], payload: Record<string, unknown>) =>
+      deliverToDevices(
+        rows.map((row) => ({
+          user_id: row.user_id,
+          apns_token: row.token,
+          environment: row.environment,
+          utc_offset: row.utc_offset,
+        })),
+        payload,
+        {
+          pushType: APNS_LIVE_ACTIVITY_PUSH_TYPE,
+          priority: APNS_LIVE_ACTIVITY_PRIORITY,
+          // Worth nothing once the window is over.
+          expiration,
+          onUnregistered: (token) => deleteLiveActivityToken(admin, token),
+        },
+      );
+
+    if (plan.retire.length > 0) {
+      // Gone at once, so the fresh card is never shown beside it.
+      const end = buildLiveActivityPush({
+        event: "end",
+        contentState: buildLiveActivityContentState({
+          prayedCount: 0,
+          memberCount: 0,
+          youLogged: false,
+          updatedAtSeconds: nowSeconds,
+        }),
+        timestampSeconds: nowSeconds,
+        dismissalSeconds: nowSeconds,
+      });
+      await send(plan.retire, end.payload);
+      for (const row of plan.retire) await deleteLiveActivityToken(admin, row.token);
+      retired += plan.retire.length;
+    }
+    if (plan.move.length > 0) {
+      const summary = await send(plan.move, buildLiveActivityMovePush(opening).payload);
+      delivered += summary.delivered;
+      for (const row of plan.move) {
+        await moveLiveActivityToken(admin, row.token, window);
+      }
+      moved += plan.move.length;
+    }
+    if (plan.start.length > 0) {
+      const summary = await send(plan.start, buildLiveActivityStartPush(opening).payload);
+      delivered += summary.delivered;
+    }
   }
-  return { ok: true, due: due.length, tokens: tokens.length, delivered };
+  return { ok: true, due: due.length, tokens: tokens.length, delivered, moved, retired };
+}
+
+/// Which of the windows these cards name the person has already posted in.
+async function postedWindows(
+  admin: Client,
+  userId: string,
+  rows: readonly LiveActivityTokenRow[],
+): Promise<Set<string>> {
+  const days = [...new Set(rows.map((r) => r.day_key).filter((d): d is string => !!d))];
+  if (days.length === 0) return new Set();
+  const { data, error } = await admin
+    .from("posts")
+    .select("day_key,prayer")
+    .eq("user_id", userId)
+    .in("day_key", days);
+  // Unknown is "not posted": the card is moved, which is what happened before.
+  if (error) return new Set();
+  return new Set(
+    ((data ?? []) as { day_key: string; prayer: string }[])
+      .map((p) => `${p.day_key}|${p.prayer}`),
+  );
 }
 
 /// "1 of 4 prayed" and the faces, as the card opens. Solo: just you.

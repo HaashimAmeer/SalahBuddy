@@ -273,7 +273,7 @@ begin
                     'public.leave_circle()', 'public.rename_circle(text,text)',
                     'public.delete_account()',
                     'public.record_nudge(uuid,text,public.prayer_kind)',
-                    'public.register_live_activity_token(text,text,text,text,public.prayer_kind,timestamptz,text,int)',
+                    'public.register_live_activity_token(text,text,text,text,public.prayer_kind,timestamptz,text,int,timestamptz,public.prayer_kind)',
                     'public.current_circle_id()']) f
   where has_function_privilege('anon', f, 'execute');
   if v_bad is not null then
@@ -285,7 +285,7 @@ begin
                     'public.leave_circle()', 'public.rename_circle(text,text)',
                     'public.delete_account()',
                     'public.record_nudge(uuid,text,public.prayer_kind)',
-                    'public.register_live_activity_token(text,text,text,text,public.prayer_kind,timestamptz,text,int)',
+                    'public.register_live_activity_token(text,text,text,text,public.prayer_kind,timestamptz,text,int,timestamptz,public.prayer_kind)',
                     'public.current_circle_id()']) f
   where not has_function_privilege('authenticated', f, 'execute');
   if v_bad is not null then

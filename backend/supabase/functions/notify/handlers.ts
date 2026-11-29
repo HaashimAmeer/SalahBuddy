@@ -492,6 +492,11 @@ async function liveActivityForPost(
       const staleSeconds = endsAt
         ? Math.floor(Date.parse(endsAt) / 1000)
         : undefined;
+      // 2026-11-29: the card moves from window to window, so the push says
+      // which one it is about — left out, the card would snap back to the
+      // window it was STARTED for. Every row here matched this (day, prayer);
+      // their instants differ by the seconds each phone computed.
+      const named = group.find((row) => row.opens_at) ?? group[0];
       const push = buildLiveActivityPush({
         event,
         contentState: buildLiveActivityContentState({
@@ -500,6 +505,17 @@ async function liveActivityForPost(
           youLogged: logged,
           faces: window.faces,
           updatedAtSeconds: nowSeconds,
+          window: named.ends_at
+            ? {
+              prayer: post.prayer,
+              dayKey: post.day_key,
+              opensAtSeconds: named.opens_at
+                ? Math.floor(Date.parse(named.opens_at) / 1000)
+                : undefined,
+              endsAtSeconds: Math.floor(Date.parse(named.ends_at) / 1000),
+              combinedWith: named.combined_with ?? null,
+            }
+            : null,
         }),
         timestampSeconds: nowSeconds,
         staleSeconds: Number.isFinite(staleSeconds as number)

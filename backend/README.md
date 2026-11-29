@@ -1298,3 +1298,31 @@ new `sb_secret_` keys are not JWTs). The migration also deletes any
 
 Until `project_url` exists the tick does nothing and says why in
 `cron.job_run_details`. Check it with `select public.kick_live_activity_starts();` (as service_role).
+
+### One card that moves (2026-11-29)
+
+There is **one** Lock Screen card at a time, and it moves from window to
+window instead of a new card stacking under the last. The window the card is
+about NOW travels in the content state (`prayer`, `dayKey`, `opensAt`,
+`endsAt`, `combinedWith` — all optional; the device overlays them on the
+attributes with `PrayerWindowAttributes.current`). So:
+
+- **`live-start`** (`planWindowOpening`), when a window opens: a card already
+  running (an `update` token born under 7h ago) is **moved** with an `update`
+  push and its row follows (`moveLiveActivityToken`); a card too old to carry
+  (iOS retires one ~8h after it starts), of unknown age, or whose window was
+  already posted in is **ended at once**; a push-to-start goes out **only when
+  nothing was moved**.
+- **`notify`** includes the window in every activity push, from the token row
+  (`opens_at`/`ends_at`/`combined_with`) — a push without it would snap a moved
+  card back to the window it started for.
+- **`live_activity_tokens.born_at`** is the card's age. `register_live_activity_token`
+  keeps it across re-registration (the app re-registers the same token when it
+  moves the card itself) and across token rotation.
+- **The app** moves its own card the same way (`LiveActivityPlanner` plans an
+  `.update`, not a restart, and only restarts past 7h), adopts a card the
+  server pushed, and ends any other card it finds on every publish.
+
+Known gap: a card swiped away while the app is not running leaves a row behind
+until the app next runs; within 7h the next window "moves" a card that is no
+longer there, so that one window shows none.

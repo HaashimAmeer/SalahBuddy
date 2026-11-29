@@ -68,6 +68,22 @@ struct PrayerWindowAttributes: ActivityAttributes, Equatable {
     /// nil for an ordinary window (and from any server or build without it).
     var combinedWithRaw: String? = nil
 
+    /// 2026-11-29 — ONE card that moves. Attributes are an activity's identity
+    /// and cannot change, so the window the card is about NOW travels in the
+    /// content state (`ContentState.prayer` …) and this overlays it. An
+    /// activity is started for its first window and then simply updated into
+    /// the next one — Asr into Maghrib is the same card, not a second card.
+    /// A state without a window (an older build, an older server) leaves the
+    /// attributes as they are.
+    func current(_ state: ContentState) -> PrayerWindowAttributes {
+        guard let prayer = state.prayer, !prayer.isEmpty,
+              let dayKey = state.dayKey, let endsAt = state.endsAt, endsAt > 0 else { return self }
+        var moved = PrayerWindowAttributes(prayerRaw: prayer, dayKey: dayKey, endsAt: endsAt,
+                                           opensAt: state.opensAt ?? 0)
+        moved.combinedWithRaw = state.combinedWith
+        return moved
+    }
+
     /// The window as a range, or nil when this activity predates `opensAt` or
     /// carries a nonsensical one.
     var span: ClosedRange<Date>? {
@@ -155,6 +171,15 @@ struct PrayerWindowAttributes: ActivityAttributes, Equatable {
         /// "as of".
         var updatedAt: Double
 
+        /// 2026-11-29: the window the card is about NOW — see
+        /// `PrayerWindowAttributes.current(_:)`. All optional: nil means "the
+        /// one in the attributes". Same wire rules as everything else here.
+        var prayer: String? = nil
+        var dayKey: String? = nil
+        var opensAt: Double? = nil
+        var endsAt: Double? = nil
+        var combinedWith: String? = nil
+
         init(prayedCount: Int, memberCount: Int, youLogged: Bool,
              faces: [Face] = [], updatedAt: Double = 0) {
             self.prayedCount = max(0, prayedCount)
@@ -164,8 +189,20 @@ struct PrayerWindowAttributes: ActivityAttributes, Equatable {
             self.updatedAt = updatedAt
         }
 
+        /// Stamp the window this state is about.
+        func about(_ window: PrayerWindowAttributes) -> ContentState {
+            var s = self
+            s.prayer = window.prayerRaw
+            s.dayKey = window.dayKey
+            s.opensAt = window.opensAt > 0 ? window.opensAt : nil
+            s.endsAt = window.endsAt
+            s.combinedWith = window.combinedWithRaw
+            return s
+        }
+
         private enum CodingKeys: String, CodingKey {
             case prayedCount, memberCount, youLogged, faces, updatedAt
+            case prayer, dayKey, opensAt, endsAt, combinedWith
         }
 
         init(from decoder: Decoder) throws {
@@ -175,6 +212,11 @@ struct PrayerWindowAttributes: ActivityAttributes, Equatable {
             youLogged = (try? c.decodeIfPresent(Bool.self, forKey: .youLogged)) ?? false
             faces = (try? c.decodeIfPresent([Face].self, forKey: .faces)) ?? []
             updatedAt = (try? c.decodeIfPresent(Double.self, forKey: .updatedAt)) ?? 0
+            prayer = (try? c.decodeIfPresent(String.self, forKey: .prayer)) ?? nil
+            dayKey = (try? c.decodeIfPresent(String.self, forKey: .dayKey)) ?? nil
+            opensAt = (try? c.decodeIfPresent(Double.self, forKey: .opensAt)) ?? nil
+            endsAt = (try? c.decodeIfPresent(Double.self, forKey: .endsAt)) ?? nil
+            combinedWith = (try? c.decodeIfPresent(String.self, forKey: .combinedWith)) ?? nil
         }
 
         /// Nobody else in the circle. "0 of 1 prayed" is a strange way to tell

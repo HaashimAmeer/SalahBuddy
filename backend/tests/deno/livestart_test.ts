@@ -105,3 +105,76 @@ Deno.test("a user's JWT, or nothing at all, is refused", async () => {
   const none = await attempt({}, null);
   assert.equal(none.ok === false && none.status, 401);
 });
+
+// 2026-11-29 — ONE card that moves. ---------------------------------------
+
+import {
+  buildLiveActivityMovePush,
+  planWindowOpening,
+} from "../../supabase/functions/_shared/liveactivity.ts";
+
+const assertEquals = (a: unknown, b: unknown): void => assert.deepEqual(a, b);
+const NOW = Date.parse("2026-11-29T17:00:00Z");
+const hoursAgo = (h: number) => new Date(NOW - h * 3600_000).toISOString();
+
+Deno.test("a card already up is MOVED, and no second card is started", () => {
+  const plan = planWindowOpening([
+    { token: "s", kind: "start" },
+    { token: "u", kind: "update", born_at: hoursAgo(2), day_key: "2026-11-29", prayer: "asr" },
+  ], NOW);
+  assertEquals(plan.move.map((r) => r.token), ["u"]);
+  assertEquals(plan.start, []);
+  assertEquals(plan.retire, []);
+});
+
+Deno.test("a card too old for iOS to keep is ended and a fresh one started", () => {
+  const plan = planWindowOpening([
+    { token: "s", kind: "start" },
+    { token: "old", kind: "update", born_at: hoursAgo(7.5) },
+    { token: "legacy", kind: "update" },
+  ], NOW);
+  assertEquals(plan.retire.map((r) => r.token), ["old", "legacy"]);
+  assertEquals(plan.start.map((r) => r.token), ["s"]);
+  assertEquals(plan.move, []);
+});
+
+Deno.test("a card whose window you already posted in is not moved", () => {
+  const plan = planWindowOpening(
+    [
+      { token: "s", kind: "start" },
+      { token: "u", kind: "update", born_at: hoursAgo(1), day_key: "d", prayer: "asr" },
+    ],
+    NOW,
+    (row) => (row as { prayer?: string }).prayer === "asr",
+  );
+  assertEquals(plan.retire.map((r) => r.token), ["u"]);
+  assertEquals(plan.start.map((r) => r.token), ["s"]);
+});
+
+Deno.test("nothing running: just the push-to-start", () => {
+  const plan = planWindowOpening([{ token: "s", kind: "start" }], NOW);
+  assertEquals(plan.start.map((r) => r.token), ["s"]);
+  assertEquals(plan.move.length + plan.retire.length, 0);
+});
+
+Deno.test("the move push is an update that carries the new window", () => {
+  const { payload } = buildLiveActivityMovePush({
+    prayer: "maghrib",
+    dayKey: "2026-11-29",
+    opensAtSeconds: 1000,
+    endsAtSeconds: 5000,
+    nowSeconds: 1000,
+    prayedCount: 1,
+    memberCount: 3,
+  });
+  const aps = payload.aps as Record<string, unknown>;
+  assertEquals(aps.event, "update");
+  assertEquals(aps["attributes-type"], undefined);
+  const state = aps["content-state"] as Record<string, unknown>;
+  assertEquals(state.prayer, "maghrib");
+  assertEquals(state.dayKey, "2026-11-29");
+  assertEquals(state.opensAt, 1000);
+  assertEquals(state.endsAt, 5000);
+  assertEquals(state.youLogged, false);
+  assertEquals(aps["stale-date"], 2000);
+});

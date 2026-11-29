@@ -194,6 +194,11 @@ struct LiveActivityRegistration: Equatable, Sendable {
     /// and it is what lets the fan-out set a correct `stale-date` and retire an
     /// activity whose window closed while the phone was asleep.
     var endsAt: Date?
+    /// 2026-11-29: the rest of the window, so the server can move this card
+    /// into the next one and can tell a friend's post which window the card
+    /// is about now. nil from a `.start` token.
+    var opensAt: Date? = nil
+    var combinedWith: Prayer? = nil
     var environment: String
     var utcOffset: Int
 
@@ -205,6 +210,8 @@ struct LiveActivityRegistration: Equatable, Sendable {
             dayKey: dayKey,
             prayer: prayer,
             endsAt: endsAt,
+            opensAt: opensAt,
+            combinedWith: combinedWith,
             environment: environment,
             utcOffset: utcOffset)
     }
@@ -218,6 +225,8 @@ struct LiveActivityRegistration: Equatable, Sendable {
     var fingerprint: String {
         [token, kind.rawValue, activityID ?? "", dayKey ?? "", prayer?.rawValue ?? "",
          endsAt.map { String(Int($0.timeIntervalSince1970)) } ?? "",
+         opensAt.map { String(Int($0.timeIntervalSince1970)) } ?? "",
+         combinedWith?.rawValue ?? "",
          environment, String(utcOffset)]
             .joined(separator: "\u{1}")
     }
@@ -233,6 +242,8 @@ struct RegisterLiveActivityTokenParams: Encodable, Equatable, Sendable {
     var dayKey: String?
     var prayer: Prayer?
     var endsAt: Date?
+    var opensAt: Date? = nil
+    var combinedWith: Prayer? = nil
     var environment: String
     var utcOffset: Int
 
@@ -243,6 +254,8 @@ struct RegisterLiveActivityTokenParams: Encodable, Equatable, Sendable {
         case dayKey = "p_day_key"
         case prayer = "p_prayer"
         case endsAt = "p_ends_at"
+        case opensAt = "p_opens_at"
+        case combinedWith = "p_combined_with"
         case environment = "p_environment"
         case utcOffset = "p_utc_offset"
     }
@@ -272,6 +285,10 @@ struct RegisterLiveActivityTokenParams: Encodable, Equatable, Sendable {
         try c.encodeIfPresent(
             endsAt.map { RegisterLiveActivityTokenParams.timestampFormatter.string(from: $0) },
             forKey: .endsAt)
+        try c.encodeIfPresent(
+            opensAt.map { RegisterLiveActivityTokenParams.timestampFormatter.string(from: $0) },
+            forKey: .opensAt)
+        try c.encodeIfPresent(combinedWith?.rawValue, forKey: .combinedWith)
         try c.encode(environment, forKey: .environment)
         try c.encode(utcOffset, forKey: .utcOffset)
     }

@@ -256,6 +256,12 @@ export interface LiveActivityTokenRow {
   ends_at: string | null;
   environment: string;
   utc_offset?: number | null;
+  /// 2026-11-29: the rest of the window the card is about NOW (it moves from
+  /// window to window), and when the card was born. Absent from rows an older
+  /// build registered.
+  opens_at?: string | null;
+  combined_with?: string | null;
+  born_at?: string | null;
 }
 
 /// Same ceiling and the same reasoning as `MAX_FAN_OUT_DEVICES`: the per-user
@@ -272,7 +278,9 @@ export async function liveActivityTokensFor(
   if (userIds.length === 0) return [];
   const { data, error } = await admin
     .from("live_activity_tokens")
-    .select("token,user_id,kind,day_key,prayer,ends_at,environment,utc_offset")
+    .select(
+      "token,user_id,kind,day_key,prayer,ends_at,environment,utc_offset,opens_at,combined_with,born_at",
+    )
     .in("user_id", userIds as string[])
     .order("updated_at", { ascending: false })
     .limit(MAX_FAN_OUT_LIVE_ACTIVITIES);
@@ -386,4 +394,34 @@ export async function postById(
     .maybeSingle();
   if (error) throw new HttpError(500, "post_lookup_failed", error.message);
   return (data as PostRow | null) ?? null;
+}
+
+/// 2026-11-29: live-start moved this card into the next window — the row
+/// follows, so a friend's post in that window finds it. Never throws: a row
+/// left behind costs one missed redraw, not the pass.
+export async function moveLiveActivityToken(
+  admin: Client,
+  token: string,
+  window: {
+    day_key: string;
+    prayer: string;
+    opens_at: string;
+    ends_at: string;
+    combined_with?: string | null;
+  },
+): Promise<void> {
+  try {
+    await admin
+      .from("live_activity_tokens")
+      .update({
+        day_key: window.day_key,
+        prayer: window.prayer,
+        opens_at: window.opens_at,
+        ends_at: window.ends_at,
+        combined_with: window.combined_with ?? null,
+      })
+      .eq("token", token);
+  } catch (_) {
+    // See the note above.
+  }
 }

@@ -26,20 +26,20 @@ struct PrayerWindowLiveActivity: Widget {
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: PrayerWindowAttributes.self) { context in
-            LockScreenActivityView(attributes: context.attributes,
+            LockScreenActivityView(attributes: context.window,
                                    state: context.state,
                                    isStale: context.isStale)
                 .activityBackgroundTint(WidgetTheme.ground)
                 .activitySystemActionForegroundColor(WidgetTheme.ink)
-                .widgetURL(postURL(context.attributes))
+                .widgetURL(postURL(context.window))
         } dynamicIsland: { context in
-            let tier = ActivityTier(attributes: context.attributes, state: context.state,
+            let tier = ActivityTier(attributes: context.window, state: context.state,
                                     isStale: context.isStale)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 6) {
-                        Text(context.attributes.prayer?.emoji ?? "🕌")
-                        Text(ActivityCopy.title(context.attributes))
+                        Text(context.window.prayer?.emoji ?? "🕌")
+                        Text(ActivityCopy.title(context.window))
                             .font(Theme.sans(16, .bold))
                             .foregroundStyle(WidgetTheme.ink)
                     }
@@ -55,19 +55,19 @@ struct PrayerWindowLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 8) {
-                        TierTrack(attributes: context.attributes, tier: tier)
+                        TierTrack(attributes: context.window, tier: tier)
                         HStack {
                             Text(ActivityCopy.count(context.state))
                                 .font(Theme.sans(13, .semibold))
                                 .foregroundStyle(WidgetTheme.inkMuted)
                             Spacer()
-                            if !context.state.youLogged { PostButton(attributes: context.attributes) }
+                            if !context.state.youLogged { PostButton(attributes: context.window) }
                         }
                     }
                     .padding(.horizontal, 4)
                 }
             } compactLeading: {
-                Text(context.attributes.prayer?.emoji ?? "🕌")
+                Text(context.window.prayer?.emoji ?? "🕌")
             } compactTrailing: {
                 // The one number that matters at a glance: what praying now is
                 // worth. A tick once you have.
@@ -83,10 +83,10 @@ struct PrayerWindowLiveActivity: Widget {
                         .foregroundStyle(WidgetTheme.accent)
                 }
             } minimal: {
-                Text(context.attributes.prayer?.emoji ?? "🕌")
+                Text(context.window.prayer?.emoji ?? "🕌")
             }
             .keylineTint(WidgetTheme.accent)
-            .widgetURL(postURL(context.attributes))
+            .widgetURL(postURL(context.window))
         }
     }
 
@@ -542,4 +542,10 @@ private struct FaceBadge: View {
         }
         .frame(width: 26)
     }
+}
+
+extension ActivityViewContext where Attributes == PrayerWindowAttributes {
+    /// The window the card is about NOW — one card is moved from window to
+    /// window (2026-11-29), so the attributes only say where it started.
+    var window: PrayerWindowAttributes { attributes.current(state) }
 }
