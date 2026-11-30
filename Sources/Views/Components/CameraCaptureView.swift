@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import AVFoundation
 import PhotosUI
+import ImageIO
 
 // Owned by the components agent.
 /// Capture flow for a prayer post. Presents the real camera when available;
@@ -185,7 +186,13 @@ private struct CameraPicker: UIViewControllerRepresentable {
             didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
         ) {
             if let image = (info[.editedImage] ?? info[.originalImage]) as? UIImage {
-                parent.onCapture(image, AppClock.now)
+                // The SHUTTER time, not this callback's: the system camera
+                // holds the shot on "Use Photo" for as long as you leave it,
+                // and people leave it there to go and pray (2026-11-29).
+                let meta = info[.mediaMetadata] as? [String: Any]
+                parent.onCapture(image, ShutterTime.capturedAt(metadata: meta,
+                                                              realNow: Date(),
+                                                              appNow: AppClock.now))
             } else {
                 parent.onCancel()
             }
@@ -240,3 +247,42 @@ private struct LibraryPicker: UIViewControllerRepresentable {
     CameraCaptureView(onCapture: { _, _ in }, onCancel: {})
 }
 #endif
+
+// MARK: - Shutter time
+
+/// When the shutter fired, on the app's clock (2026-11-29).
+///
+/// `UIImagePickerController` reports a photo when "Use Photo" is tapped, which
+/// can be many minutes after the shot — long enough for the window to close
+/// and the post to land on the next prayer or as a make-up. The camera stamps
+/// the real moment into the EXIF (`DateTimeOriginal`, with `OffsetTimeOriginal`
+/// when it has one), so that is what the post is judged at.
+///
+/// EXIF is wall-clock time and `AppClock` may be time-travelled, so what
+/// carries over is the ELAPSED time: `appNow - (realNow - shutter)`. Missing,
+/// unparsable, future or more-than-a-day-old stamps fall back to `appNow` —
+/// the old behaviour, never worse than it.
+enum ShutterTime {
+    static func capturedAt(metadata: [String: Any]?, realNow: Date, appNow: Date) -> Date {
+        guard let shutter = exifDate(metadata) else { return appNow }
+        let elapsed = realNow.timeIntervalSince(shutter)
+        guard elapsed >= 0, elapsed < 24 * 3600 else { return appNow }
+        return appNow.addingTimeInterval(-elapsed)
+    }
+
+    static func exifDate(_ metadata: [String: Any]?) -> Date? {
+        guard let exif = metadata?[kCGImagePropertyExifDictionary as String] as? [String: Any],
+              let stamp = exif[kCGImagePropertyExifDateTimeOriginal as String] as? String
+        else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        if let offset = exif[kCGImagePropertyExifOffsetTimeOriginal as String] as? String {
+            f.dateFormat = "yyyy:MM:dd HH:mm:ssxxx"
+            if let date = f.date(from: stamp + offset) { return date }
+        }
+        f.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        f.timeZone = .current
+        return f.date(from: stamp)
+    }
+}

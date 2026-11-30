@@ -123,6 +123,16 @@ enum LiveActivityPlanner {
         return min(endsAt, opensAt.addingTimeInterval(span * Double(q + 1) / 4))
     }
 
+    /// The content's `staleDate` (2026-11-29): the earlier of the next XP
+    /// boundary and the next closing mark (15:00 and 5:00 left). Going stale
+    /// is the one re-render iOS gives a card nobody updates, so each moment
+    /// the card must look different at has to be one.
+    static func staleDate(after instant: Date, opensAt: Date, endsAt: Date) -> Date {
+        let boundary = nextBoundary(after: instant, opensAt: opensAt, endsAt: endsAt)
+        guard let mark = ClosingStage.nextMark(after: instant, endsAt: endsAt) else { return boundary }
+        return min(boundary, mark)
+    }
+
     static func quarter(of instant: Date, opensAt: Date, endsAt: Date) -> Int {
         let span = endsAt.timeIntervalSince(opensAt)
         guard span > 0 else { return 3 }
@@ -185,6 +195,10 @@ enum LiveActivityPlanner {
         let lastDrawn = Date(timeIntervalSince1970: running.state.updatedAt)
         let tierMoved = quarter(of: lastDrawn, opensAt: opens, endsAt: wanted.endsAtDate)
             != quarter(of: now, opensAt: opens, endsAt: wanted.endsAtDate)
-        return comparable == state && !tierMoved ? .none : .update(state)
+        // 2026-11-29: crossing 15:00 or 5:00 left is a move too — a fresh
+        // `updatedAt` is what carries the stale date on to the next mark.
+        let stageMoved = ClosingStage.at(lastDrawn, endsAt: wanted.endsAtDate)
+            != ClosingStage.at(now, endsAt: wanted.endsAtDate)
+        return comparable == state && !tierMoved && !stageMoved ? .none : .update(state)
     }
 }

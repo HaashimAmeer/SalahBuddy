@@ -702,7 +702,7 @@ struct AppSettings: Codable {
     // v3.6: per-kind notification options (design session). Prayer nudges
     // default ON — turning them off kind of defeats the purpose.
     var notifyPrayerStart: Bool = true     // "X just came in" the moment a window opens
-    var notifyLastCall: Bool = true        // 30 min before a window closes
+    var notifyLastCall: Bool = true        // 15 min before a window closes (was 30 until 2026-11-29)
     var notifyFriendActivity: Bool = false // "Mina just posted Dhuhr" (opt-in)
     var hasSeenTutorial: Bool = false      // v3.7: guided first-run tour completed/skipped
     /// v4: demo circle vs. a real synced one. Absent in a save means `.demo`,

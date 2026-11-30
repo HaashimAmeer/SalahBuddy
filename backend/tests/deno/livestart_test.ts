@@ -178,3 +178,54 @@ Deno.test("the move push is an update that carries the new window", () => {
   assertEquals(state.youLogged, false);
   assertEquals(aps["stale-date"], 2000);
 });
+
+// ---------------------------------------------------------------------------
+// The last fifteen minutes (2026-11-29).
+import {
+  buildLiveActivityClosingPush,
+  buildLiveActivityStartPush as startPush,
+  CLOSING_URGENT_SECONDS,
+  CLOSING_WARN_SECONDS,
+  nextClosingMark,
+} from "../../supabase/functions/_shared/liveactivity.ts";
+
+const closeEnds = 1_800_010_000;
+const closeOpens = closeEnds - 2 * 3600;
+
+Deno.test("the closing marks are 15:00 and 5:00 left, then nothing", () => {
+  assert.equal(nextClosingMark(closeEnds, closeEnds - 3600), closeEnds - CLOSING_WARN_SECONDS);
+  assert.equal(nextClosingMark(closeEnds, closeEnds - 600), closeEnds - CLOSING_URGENT_SECONDS);
+  assert.equal(nextClosingMark(closeEnds, closeEnds - 60), undefined);
+});
+
+Deno.test("the 15:00 push is a quiet update, stale at the 5:00 mark", () => {
+  const now = closeEnds - 14 * 60;
+  const { payload } = buildLiveActivityClosingPush({
+    prayer: "asr", dayKey: "2026-11-29", opensAtSeconds: closeOpens,
+    endsAtSeconds: closeEnds, nowSeconds: now, prayedCount: 1, memberCount: 3,
+  });
+  const aps = payload.aps as Record<string, unknown>;
+  assert.equal(aps.event, "update");
+  assert.equal(aps.alert, undefined, "the buzz is the app's own last call");
+  assert.equal(aps["stale-date"], closeEnds - CLOSING_URGENT_SECONDS);
+  const state = aps["content-state"] as Record<string, unknown>;
+  assert.equal(state.updatedAt, now);
+  assert.equal(state.prayer, "asr");
+  assert.equal(state.endsAt, closeEnds);
+});
+
+Deno.test("the 5:00 push is stale only when the window closes", () => {
+  const { payload } = buildLiveActivityClosingPush({
+    prayer: "asr", dayKey: "2026-11-29", opensAtSeconds: closeOpens,
+    endsAtSeconds: closeEnds, nowSeconds: closeEnds - 4 * 60, prayedCount: 0, memberCount: 1,
+  });
+  assert.equal((payload.aps as Record<string, unknown>)["stale-date"], closeEnds);
+});
+
+Deno.test("a card started with under 15 minutes of window to go is stale at the next mark", () => {
+  const { payload } = startPush({
+    prayer: "maghrib", dayKey: "2026-11-29", opensAtSeconds: closeEnds - 20 * 60,
+    endsAtSeconds: closeEnds, nowSeconds: closeEnds - 19 * 60, prayedCount: 0, memberCount: 1,
+  });
+  assert.equal((payload.aps as Record<string, unknown>)["stale-date"], closeEnds - CLOSING_WARN_SECONDS);
+});
