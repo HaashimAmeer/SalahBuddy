@@ -271,7 +271,12 @@ function windowOpening(opts: WindowOpening): {
     ? `${prayerDisplayName(opts.prayer)} + ${prayerDisplayName(opts.combinedWith)}`
     : prayerDisplayName(opts.prayer);
   return {
-    staleSeconds: Math.floor(firstDrop > opts.nowSeconds ? firstDrop : opts.endsAtSeconds),
+    // The first XP drop, or the 15:00 mark if that comes sooner (a short
+    // window, or a card started late).
+    staleSeconds: Math.floor(Math.min(
+      firstDrop > opts.nowSeconds ? firstDrop : opts.endsAtSeconds,
+      nextClosingMark(opts.endsAtSeconds, opts.nowSeconds) ?? opts.endsAtSeconds,
+    )),
     alert: { title: `${name} has come in`, body: "Post when you've prayed" },
     window: {
       prayer: opts.prayer,
@@ -305,6 +310,46 @@ export function buildLiveActivityMovePush(opts: WindowOpening): {
     timestampSeconds: opts.nowSeconds,
     staleSeconds,
     alert,
+  });
+}
+
+/// 2026-11-29 — the last fifteen minutes. Mirrors `ClosingStage` in
+/// Sources/Shared/ClosingStage.swift: apricot from 15:00 left, terracotta from
+/// 5:00. The colour is decided by the widget at render time; what the server
+/// owes it is a render AT each mark, which a card nobody touched since the
+/// window opened would otherwise never get.
+export const CLOSING_WARN_SECONDS = 15 * 60;
+export const CLOSING_URGENT_SECONDS = 5 * 60;
+
+/// The next moment after `nowSeconds` the card must look different at —
+/// either closing mark — or undefined once both have passed.
+export function nextClosingMark(endsAtSeconds: number, nowSeconds: number): number | undefined {
+  return [endsAtSeconds - CLOSING_WARN_SECONDS, endsAtSeconds - CLOSING_URGENT_SECONDS]
+    .find((mark) => mark > nowSeconds);
+}
+
+/// The push sent at a closing mark: a quiet UPDATE (the 15-minute buzz is the
+/// app's own "Last call" notification, scheduled on the phone), freshly
+/// stamped so the widget renders the countdown, stale at the next mark so the
+/// 5:00 change happens even if this push was the last word.
+export function buildLiveActivityClosingPush(opts: WindowOpening): {
+  payload: Record<string, unknown>;
+  bytes: number;
+  facesDropped: number;
+} {
+  const { window } = windowOpening(opts);
+  return buildLiveActivityPush({
+    event: "update",
+    contentState: buildLiveActivityContentState({
+      prayedCount: opts.prayedCount,
+      memberCount: opts.memberCount,
+      youLogged: false,
+      faces: opts.faces,
+      updatedAtSeconds: opts.nowSeconds,
+      window,
+    }),
+    timestampSeconds: opts.nowSeconds,
+    staleSeconds: nextClosingMark(opts.endsAtSeconds, opts.nowSeconds) ?? opts.endsAtSeconds,
   });
 }
 

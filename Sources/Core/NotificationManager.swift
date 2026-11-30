@@ -6,7 +6,8 @@ import UserNotifications
 /// - at each prayer's window start: "📸 {Prayer} just came in — be the first
 ///   in your circle to post!" (v3.9: solo, there's no circle to be first in,
 ///   so the body nudges the photo itself instead)
-/// - 30 minutes before a window closes, if that prayer is still unlogged:
+/// - 15 minutes before a window closes (2026-11-29: was 30 — it now lands
+///   with the Live Activity turning apricot), if that prayer is still unlogged:
 ///   "Last call for {Prayer}!"
 ///
 /// Reads settings/profile/logs straight from `Store` (the same files
@@ -21,7 +22,7 @@ final class NotificationManager {
 
     private static let idPrefix = "salahbuddy."
     private static let horizonHours: TimeInterval = 48
-    private static let lastCallLeadTime: TimeInterval = 30 * 60
+    private static let lastCallLeadTime: TimeInterval = 15 * 60
 
     // MARK: - Public API (stable surface other code calls)
 
@@ -239,7 +240,7 @@ final class NotificationManager {
 
         let content = UNMutableNotificationContent()
         content.title = "Last call for \(window.prayer.displayName)!"
-        content.body = "Its window closes in 30 minutes \(window.prayer.emoji)"
+        content.body = "Its window closes in 15 minutes \(window.prayer.emoji)"
         content.sound = .default
 
         add(content: content,

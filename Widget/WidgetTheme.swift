@@ -82,6 +82,16 @@ enum ActivityTheme {
     static let accentSoft = Color(hex: 0x1D3D30)
     static let gold = Color(hex: 0xF7C548)
 
+    /// The last fifteen minutes (2026-11-29, palette "1"): apricot, then
+    /// terracotta for the last five. Warm and muted on purpose — a bright
+    /// yellow or a true red fought the deep green.
+    static let closing = Color(hex: 0xF5B77A)
+    static let closingUrgent = Color(hex: 0xE2725B)
+
+    static func closing(_ stage: ClosingStage) -> Color {
+        stage == .urgent ? closingUrgent : closing
+    }
+
     static func tier(_ tier: LogTier) -> Color {
         switch tier {
         case .onTime: return Color(hex: 0x3FBF7A)

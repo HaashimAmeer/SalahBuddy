@@ -54,13 +54,19 @@ struct HomeView: View {
         // Full screen, like the Camera app — not a sheet sliding up over
         // Today (2026-11-26). The flow has its own close button.
         .fullScreenCover(item: $cameraTarget) { target in
-            CameraFlowSheet(target: target)
+            CameraFlowSheet(target: target, onClose: { cameraTarget = nil })
         }
         // The Live Activity's Post button: open the camera for that prayer if
         // its window is open and it isn't logged yet; otherwise just Today.
         .onChange(of: state.pendingPostPrayer) { _, prayer in
             guard let prayer else { return }
             state.pendingPostPrayer = nil
+            // A post already in progress wins (2026-11-29). The Live Activity
+            // moves on to the next prayer when a window closes, so tapping it
+            // on the way back from praying used to swap the unfinished post's
+            // camera for the NEXT prayer's — photo gone, and the retake landed
+            // on the wrong prayer. The open flow knows which prayer it is for.
+            guard cameraTarget == nil else { return }
             guard let page = state.todayPages(now: now).first(where: {
                 ($0.prayer == prayer || $0.combinedWith == prayer)
                     && ($0.start ?? .distantPast) <= now && now < $0.end

@@ -24,7 +24,15 @@ struct CameraFlowSheet: View {
     let target: CameraTarget
 
     @EnvironmentObject private var state: AppState
-    @Environment(\.dismiss) private var dismiss
+    /// Closes the flow by clearing the presenter's binding (2026-11-29).
+    /// `@Environment(\.dismiss)` silently did nothing on a device after the
+    /// real camera had been on screen — X dead, the only way out a relaunch —
+    /// so the one owner of "is this open" is told directly instead.
+    var onClose: (() -> Void)? = nil
+    @Environment(\.dismiss) private var environmentDismiss
+    private func dismiss() {
+        if let onClose { onClose() } else { environmentDismiss() }
+    }
 
     @State private var captured: UIImage?
     /// When the in-app camera took it (nil for a library photo). The post is

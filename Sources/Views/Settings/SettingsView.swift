@@ -667,13 +667,6 @@ struct SettingsView: View {
             }
             Divider()
 
-            Toggle(isOn: notificationsBinding) {
-                Text("Notifications")
-                    .font(Theme.sans(15, .semibold))
-                    .foregroundStyle(Theme.inkDeep)
-            }
-            .tint(Theme.green)
-
             if notificationStatus == .denied {
                 Button {
                     openSystemSettings()
@@ -688,11 +681,10 @@ struct SettingsView: View {
                     .foregroundStyle(Theme.amber)
                 }
                 .buttonStyle(.pressable)
-            } else if state.settings.notificationsEnabled {
-                // v3.6: each kind is its own choice (design session). Prayer
-                // nudges stay available to disable, but defaulting them off
-                // would kind of defeat the purpose.
-                Divider()
+            } else {
+                // 2026-11-29: no master switch above these — it only ever
+                // repeated them. Each row is on only while notifications are
+                // allowed at all (`notifToggle`), and turning one on asks iOS.
                 notifOption(title: "When a prayer comes in",
                             subtitle: NotificationManager.liveActivityReplacesStart(
                                 settingOn: state.settings.liveActivity,
@@ -700,23 +692,17 @@ struct SettingsView: View {
                                 signedIn: CircleService.sessionUserID() != nil)
                                 ? "Covered by the Lock Screen countdown"
                                 : "The moment each window opens",
-                            isOn: subToggle(\.notifyPrayerStart))
+                            isOn: notifToggle(\.notifyPrayerStart))
                 notifOption(title: "Last call",
-                            subtitle: "30 minutes before a window closes",
-                            isOn: subToggle(\.notifyLastCall))
+                            subtitle: "15 minutes before a window closes",
+                            isOn: notifToggle(\.notifyLastCall))
                 // v3.9: nothing to ping about with an empty circle — hide the
                 // row rather than offer a toggle that can never fire.
                 if !state.isSoloMode {
                     notifOption(title: "Friend activity",
                                 subtitle: "When someone in your circle posts first",
-                                isOn: subToggle(\.notifyFriendActivity))
+                                isOn: notifToggle(\.notifyFriendActivity))
                 }
-            } else {
-                Text(state.isSoloMode
-                     ? "A nudge the moment each prayer comes in, and a last call before it closes."
-                     : "A nudge the moment each prayer comes in, a last call before it closes, and optional friend activity.")
-                    .font(Theme.sans(13, .semibold))
-                    .foregroundStyle(Theme.inkMuted)
             }
         }
         .padding(18)
@@ -772,6 +758,29 @@ struct SettingsView: View {
     }
 
     /// Binding into one of the notification sub-flags (didSet reschedules).
+    /// One reminder kind, with the old master switch folded in (2026-11-29):
+    /// shown on only while notifications are enabled; turning one on enables
+    /// them (asking iOS the first time); turning the LAST one off disables them.
+    private func notifToggle(_ keyPath: WritableKeyPath<AppSettings, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { state.settings.notificationsEnabled && state.settings[keyPath: keyPath] },
+            set: { newValue in
+                var s = state.settings
+                s[keyPath: keyPath] = newValue
+                state.settings = s
+                if newValue {
+                    if !state.settings.notificationsEnabled { enableNotifications() }
+                    else { NotificationManager.shared.reschedule() }
+                } else if !s.notifyPrayerStart && !s.notifyLastCall && !s.notifyFriendActivity {
+                    state.settings.notificationsEnabled = false
+                    NotificationManager.shared.cancelAll()
+                } else {
+                    NotificationManager.shared.reschedule()
+                }
+            }
+        )
+    }
+
     private func subToggle(_ keyPath: WritableKeyPath<AppSettings, Bool>) -> Binding<Bool> {
         Binding(
             get: { state.settings[keyPath: keyPath] },
@@ -841,20 +850,6 @@ struct SettingsView: View {
                 var s = state.settings
                 s.widgetPhotoStyle = newValue
                 state.settings = s
-            }
-        )
-    }
-
-    private var notificationsBinding: Binding<Bool> {
-        Binding(
-            get: { state.settings.notificationsEnabled },
-            set: { newValue in
-                if newValue {
-                    enableNotifications()
-                } else {
-                    state.settings.notificationsEnabled = false
-                    NotificationManager.shared.cancelAll()
-                }
             }
         )
     }

@@ -73,8 +73,16 @@ struct PrayerWindowLiveActivity: Widget {
                 Text(context.window.prayer?.emoji ?? "🕌")
             } compactTrailing: {
                 // The one number that matters at a glance: what praying now is
-                // worth. A tick once you have.
-                if context.state.youLogged {
+                // worth. A tick once you have. In the last fifteen minutes,
+                // the time left instead, in the closing colour.
+                if !context.state.youLogged,
+                   let stage = ClosingStage.at(Date(), endsAt: context.window.endsAtDate) {
+                    Text(timerInterval: Date()...context.window.endsAtDate, countsDown: true)
+                        .font(Theme.sans(13, .heavy))
+                        .monospacedDigit()
+                        .foregroundStyle(ActivityTheme.closing(stage))
+                        .frame(maxWidth: 44)
+                } else if context.state.youLogged {
                     Text("✓").font(Theme.sans(13, .heavy)).foregroundStyle(ActivityTheme.accent)
                 } else if let current = tier.current {
                     Text("+\(current.xp)")
@@ -123,6 +131,17 @@ struct ActivityTier {
     }
 
     var current: LogTier? { isStale ? nil : Self.stages[quarter] }
+
+    /// The tier at `instant` itself — for the closing view, which renders at a
+    /// known moment (a stale date or a push) rather than whenever the content
+    /// was drawn. Nil before the window opens or after it closes.
+    static func live(attributes: PrayerWindowAttributes, at instant: Date) -> LogTier? {
+        let opens = Date(timeIntervalSince1970: attributes.opensAt)
+        let ends = attributes.endsAtDate
+        let span = ends.timeIntervalSince(opens)
+        guard attributes.opensAt > 0, span > 0, instant >= opens, instant < ends else { return nil }
+        return stages[min(3, max(0, Int(instant.timeIntervalSince(opens) / span * 4)))]
+    }
     var next: LogTier? { quarter < 3 ? Self.stages[quarter + 1] : nil }
 }
 
@@ -150,6 +169,12 @@ enum ActivityCopy {
                      : "\(state.prayedCount)/\(state.memberCount)"
     }
 
+    /// "Asr is ending", then "Asr is almost over" for the last five minutes.
+    static func closingTitle(_ attributes: PrayerWindowAttributes, _ stage: ClosingStage) -> String {
+        let name = title(attributes)
+        return stage == .urgent ? "\(name) is almost over" : "\(name) is ending"
+    }
+
     static func clock(_ date: Date) -> String {
         date.formatted(date: .omitted, time: .shortened)
     }
@@ -175,13 +200,117 @@ private struct LockScreenActivityView: View {
     let attributes: PrayerWindowAttributes
     let state: PrayerWindowAttributes.ContentState
     let isStale: Bool
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
     private var tier: ActivityTier { ActivityTier(attributes: attributes, state: state, isStale: isStale) }
 
     // 2026-11-28, second pass: three rows, one job each — which prayer (and
     // the one action), how urgent, who's already prayed. The tier ladder and
     // "Getting late" said the same thing as "+15 XP" three times.
+    /// The last fifteen minutes, decided at RENDER time (2026-11-29). The card
+    /// is re-rendered exactly at 15:00 and 5:00 left because those are its
+    /// stale dates (`LiveActivityPlanner.staleDate`) and the server pushes a
+    /// fresh state at each (`live-start`), so `Date()` here is that moment.
+    private var closing: ClosingStage? {
+        state.youLogged ? nil : ClosingStage.at(Date(), endsAt: attributes.endsAtDate)
+    }
+
     var body: some View {
+        if let closing {
+            closingBody(closing)
+        } else {
+            normalBody
+        }
+    }
+
+    /// "Asr is ending · 14:59 left": the deadline is the whole card now, and
+    /// the one place a seconds timer earns its keep.
+    private func closingBody(_ stage: ClosingStage) -> some View {
+        let color = ActivityTheme.closing(stage)
+        let ends = attributes.endsAtDate
+        let now = Date()
+        let xp = ActivityTier.live(attributes: attributes, at: now)?.xp
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(color)
+                Text(ActivityCopy.closingTitle(attributes, stage))
+                    .font(Theme.sans(19, .bold))
+                    .foregroundStyle(ActivityTheme.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 6)
+                PostButton(attributes: attributes, label: "Post now", fill: color)
+            }
+            HStack(alignment: .center, spacing: 12) {
+                countdown(until: ends, now: now, color: color)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("left")
+                        .font(Theme.sans(16, .bold))
+                        .foregroundStyle(ActivityTheme.ink)
+                    if let xp {
+                        Text("+\(xp) XP")
+                            .font(Theme.sans(13, .semibold))
+                            .foregroundStyle(ActivityTheme.inkMuted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            ProgressView(timerInterval: ends.addingTimeInterval(-ClosingStage.warnLead)...ends,
+                         countsDown: true, label: { EmptyView() }, currentValueLabel: { EmptyView() })
+                .tint(color)
+            footer
+        }
+        // Same frame as the normal card, so nothing jumps at 15:00. No
+        // outline: a stroke here traces the content, not the system's card,
+        // and sat inset with a dark band around it (2026-11-29).
+        .padding(.horizontal, 20)
+        .padding(.vertical, 18)
+        .frame(maxHeight: 160, alignment: .top)
+    }
+
+    /// The closing countdown (2026-11-29).
+    ///
+    /// Awake: mm:ss, ticked by the system. Its width is FIXED to fit "14:59":
+    /// a live timer reserves room for the widest string it might ever draw,
+    /// not the one on screen, and left to size itself it shoved "left" across
+    /// the card (or past what iOS will draw at all).
+    ///
+    /// Dimmed (Always-On): iOS deliberately draws a seconds timer as "4:--"
+    /// and refreshes it once a minute. So say minutes instead — with a
+    /// system-updating format (`.offset`, iOS 18), not a string worked out
+    /// here, because nothing re-renders this view while the screen is dim and
+    /// a plain "4 min" would still say 4 at 1.
+    @ViewBuilder
+    private func countdown(until ends: Date, now: Date, color: Color) -> some View {
+        if isLuminanceReduced {
+            Text(.currentDate, format: .offset(to: ends, allowedFields: [.minute], sign: .never))
+                .font(Theme.sans(28, .heavy))
+                .monospacedDigit()
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                // Sized per stage like the timer below: "14 minutes" / "4 minutes".
+                .frame(width: ends.timeIntervalSince(now) <= ClosingStage.urgentLead ? 136 : 156,
+                       alignment: .leading)
+        } else {
+            Text(timerInterval: now...max(now, ends), countsDown: true)
+                .font(Theme.sans(38, .heavy))
+                .monospacedDigit()
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                // Under 5:00 it can never be two-digit minutes, so it stops
+                // reserving room for "14:59" (that room was a gap before "left").
+                .frame(width: ends.timeIntervalSince(now) <= ClosingStage.urgentLead ? 84 : 112,
+                       alignment: .leading)
+        }
+    }
+
+    private var normalBody: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if state.youLogged {
@@ -400,15 +529,17 @@ private struct TierTrack: View {
 /// Opens the app straight to the camera for this prayer.
 private struct PostButton: View {
     let attributes: PrayerWindowAttributes
+    var label: String = "Post"
+    var fill: Color = ActivityTheme.accent
     var body: some View {
         if let url = URL(string: "salahbuddy://post?prayer=\(attributes.prayerRaw)") {
             Link(destination: url) {
-                Label("Post", systemImage: "camera.fill")
+                Label(label, systemImage: "camera.fill")
                     .font(Theme.sans(13, .bold))
                     .foregroundStyle(ActivityTheme.ground)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(ActivityTheme.accent))
+                    .background(Capsule().fill(fill))
             }
         }
     }

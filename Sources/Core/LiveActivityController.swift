@@ -271,10 +271,11 @@ final class LiveActivityController {
         }
     }
 
-    /// The card names the current XP tier, so it goes stale when that drops.
+    /// The card names the current XP tier, so it goes stale when that drops —
+    /// or at 15:00 / 5:00 left, when it changes colour (`ClosingStage`).
     private static func staleDate(_ a: PrayerWindowAttributes,
                                   _ s: PrayerWindowAttributes.ContentState) -> Date {
-        LiveActivityPlanner.nextBoundary(after: Date(timeIntervalSince1970: s.updatedAt),
+        LiveActivityPlanner.staleDate(after: Date(timeIntervalSince1970: s.updatedAt),
                                          opensAt: Date(timeIntervalSince1970: a.opensAt),
                                          endsAt: a.endsAtDate)
     }

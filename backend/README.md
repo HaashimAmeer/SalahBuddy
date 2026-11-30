@@ -1326,3 +1326,24 @@ attributes with `PrayerWindowAttributes.current`). So:
 Known gap: a card swiped away while the app is not running leaves a row behind
 until the app next runs; within 7h the next window "moves" a card that is no
 longer there, so that one window shows none.
+
+### The last fifteen minutes (2026-11-29)
+
+At 15:00 left the card turns apricot with an mm:ss countdown; at 5:00 it
+turns terracotta ("Asr is almost over"). The widget picks the stage at render
+time (`Sources/Shared/ClosingStage.swift`) — what it needs from the outside is
+to be RENDERED at those two moments, and a card nobody updated since its window
+opened went stale (its one free re-render) long before.
+
+- **The app** makes the marks stale dates (`LiveActivityPlanner.staleDate`)
+  and updates the card when it crosses one, so while it runs, iOS re-renders on
+  time by itself.
+- **The server** covers the closed app: the same per-minute tick
+  (`kick_live_activity_starts`) now also wakes `live-start` when an update token
+  is inside its last fifteen minutes, and `claim_due_live_activity_closings`
+  hands each card out once per mark (`warned_ends_at` + `warned_stage`, so a
+  card moved into the next window starts over). The push is a quiet `update`
+  (no alert) stale at the next mark — the buzz is the app's own "Last call"
+  local notification, moved from 30 to 15 minutes so the two land together.
+- A posted or excused window is never claimed. No new secret, no new schedule:
+  migration `20261129000300_live_activity_closing.sql`.

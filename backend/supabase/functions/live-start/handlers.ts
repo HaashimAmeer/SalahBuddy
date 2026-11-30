@@ -27,6 +27,7 @@ import {
 } from "../_shared/db.ts";
 import { HttpError } from "../_shared/http.ts";
 import {
+  buildLiveActivityClosingPush,
   buildLiveActivityMovePush,
   buildLiveActivityPush,
   buildLiveActivityContentState,
@@ -76,6 +77,22 @@ export interface LiveStartResult {
   /// 2026-11-29: cards moved into the new window, and old cards ended.
   moved: number;
   retired: number;
+  /// 2026-11-29: cards sent their 15:00 / 5:00 closing update.
+  closing: number;
+}
+
+/// A card due its closing push — `claim_due_live_activity_closings`' row.
+export interface DueClosing {
+  token: string;
+  user_id: string;
+  day_key: string;
+  prayer: string;
+  opens_at: string | null;
+  ends_at: string;
+  combined_with: string | null;
+  environment: string;
+  utc_offset: number | null;
+  stage: number;
 }
 
 export async function runLiveStart(
@@ -88,10 +105,76 @@ export async function runLiveStart(
   });
   if (error) throw new HttpError(500, "claim_failed", error.message);
   const due = (data ?? []) as DueWindow[];
-  if (due.length === 0) {
-    return { ok: true, due: 0, tokens: 0, delivered: 0, moved: 0, retired: 0 };
-  }
+  const opened = due.length === 0
+    ? { ok: true as const, due: 0, tokens: 0, delivered: 0, moved: 0, retired: 0 }
+    : await openWindows(admin, due, now);
+  const closing = await sendClosings(admin, now);
+  return {
+    ...opened,
+    delivered: opened.delivered + closing.delivered,
+    closing: closing.sent,
+  };
+}
 
+/// 2026-11-29 — the 15:00 and 5:00 marks. Claimed atomically (each card, each
+/// mark, once), then one quiet update per card so the widget re-renders into
+/// the apricot / terracotta countdown on a Lock Screen the app never woke.
+async function sendClosings(
+  admin: Client,
+  now: number,
+): Promise<{ sent: number; delivered: number }> {
+  const { data, error } = await admin.rpc("claim_due_live_activity_closings", {
+    p_now: new Date(now).toISOString(),
+  });
+  // A failed claim must not cost the window-opening pass that already ran.
+  if (error) {
+    console.error("live-start: closing claim failed", error.message);
+    return { sent: 0, delivered: 0 };
+  }
+  const rows = (data ?? []) as DueClosing[];
+  const nowSeconds = Math.floor(now / 1000);
+  let delivered = 0;
+  for (const row of rows) {
+    const window: DueWindow = {
+      user_id: row.user_id,
+      day_key: row.day_key,
+      prayer: row.prayer,
+      opens_at: row.opens_at ?? row.ends_at,
+      ends_at: row.ends_at,
+      combined_with: row.combined_with,
+    };
+    const circle = await circleState(admin, window);
+    const endsAtSeconds = Math.floor(Date.parse(row.ends_at) / 1000);
+    const push = buildLiveActivityClosingPush({
+      prayer: row.prayer,
+      dayKey: row.day_key,
+      opensAtSeconds: row.opens_at ? Math.floor(Date.parse(row.opens_at) / 1000) : 0,
+      endsAtSeconds,
+      nowSeconds,
+      combinedWith: row.combined_with,
+      ...circle,
+    });
+    const summary = await deliverToDevices(
+      [{ user_id: row.user_id, apns_token: row.token, environment: row.environment,
+         utc_offset: row.utc_offset }],
+      push.payload,
+      {
+        pushType: APNS_LIVE_ACTIVITY_PUSH_TYPE,
+        priority: APNS_LIVE_ACTIVITY_PRIORITY,
+        expiration: endsAtSeconds,
+        onUnregistered: (token) => deleteLiveActivityToken(admin, token),
+      },
+    );
+    delivered += summary.delivered;
+  }
+  return { sent: rows.length, delivered };
+}
+
+async function openWindows(
+  admin: Client,
+  due: DueWindow[],
+  now: number,
+): Promise<Omit<LiveStartResult, "closing">> {
   const tokens = await liveActivityTokensFor(admin, due.map((d) => d.user_id));
   let delivered = 0;
   let moved = 0;
